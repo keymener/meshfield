@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Carte</title>
+  <link rel="stylesheet" href="/maplibre/maplibre-gl.css">
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    .maplibregl-map { background: #000000; font-family: "Segoe UI", "Inter", sans-serif; }
+    .node-icon {
+      background: transparent !important;
+      border: 0 !important;
+      overflow: visible !important;
+    }
+    .maplibregl-marker.node-icon {
+      overflow: visible !important;
+    }
+    /* Zoom +/- au thème sombre, comme la barre d'outils carte. */
+    .maplibregl-ctrl-zoom {
+      background: rgba(0,0,0,.85) !important;
+      border: 1px solid #262626 !important;
+      border-radius: 8px !important;
+      box-shadow: none !important;
+    }
+    .maplibregl-ctrl-zoom button {
+      background-color: transparent !important;
+      width: 26px !important;
+      height: 26px !important;
+    }
+    .maplibregl-ctrl-zoom button:hover { background-color: #262626 !important; }
+    .maplibregl-ctrl-zoom button + button { border-top: 1px solid #262626 !important; }
+    .maplibregl-ctrl-zoom .maplibregl-ctrl-icon {
+      filter: brightness(0) invert(0.82);
+    }
+    .node-pill {
+      display: inline-block;
+      background: #0a3d2a;
+      color: #fff;
+      border: 2px solid #0a0e0c;
+      border-radius: 10px;
+      padding: 0 5px;
+      min-width: 28px;
+      text-align: center;
+      font: 700 12px/1.3 "Segoe UI", sans-serif;
+      box-shadow: 0 0 0 1px #0a0e0c, 0 1px 3px rgba(0, 0, 0, 0.55);
+      text-shadow: 0 0 2px #0a0e0c;
+      white-space: nowrap;
+      cursor: pointer;
+      margin-top: 4px;
+    }
+.node-pill.local { background: #0b3d91; }
+/* Badge d'état de la dernière instruction sur le marqueur : icône + texte + heure. */
+.node-pill .node-instr {
+  display: inline-block;
+  margin-left: 5px;
+  padding-left: 5px;
+  border-left: 1px solid rgba(255, 255, 255, 0.45);
+  font: 800 10px/1.3 "Segoe UI", sans-serif;
+  white-space: nowrap;
+}
+.node-pill .node-instr.st-pending,
+.node-pill .node-instr.st-sent,
+.node-pill .node-instr.st-relayed { color: #ffb000; }
+.node-pill .node-instr.st-heard,
+.node-pill .node-instr.st-ok { color: #4ade80; }
+.node-pill .node-instr.st-timeout,
+.node-pill .node-instr.st-nak,
+.node-pill .node-instr.st-fail { color: #ff5a5a; }
+/* Label masqué quand aucune place sans chevauchement (décluttering). */
+.label-hidden { visibility: hidden; }
+.tact-chip {
+  display: block;
+  box-sizing: border-box;
+  max-width: 148px;
+  background: rgba(62, 78, 68, 0.88);
+  color: #f7fff8;
+  font: 600 10px/1.25 "Segoe UI", sans-serif;
+  padding: 2px 6px 3px 5px;
+  border: 0;
+  border-left: 2px solid #9aa89e;
+  border-radius: 3px;
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+}
+.tact-chip[data-sync="displayed"] { border-left-color: #3ddc6e; }
+.tact-chip[data-sync="pending"],
+.tact-chip[data-sync="quota_wait"] { border-left-color: #f0a202; }
+.tact-chip[data-sync="unconfirmed"] { border-left-color: #ff5a5a; }
+.tact-chip[data-sync="received"] { border-left-color: #00c2ff; }
+.tact-chip[data-sync="stored"] { border-left-color: #9aa89e; }
+.tact-chip-title {
+  font-size: 10px;
+  color: #f7fff8;
+  white-space: nowrap;
+}
+.tact-chip-meta,
+.tact-chip-note {
+  font-size: 9px;
+  font-weight: 500;
+  color: #d5e0d8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 136px;
+}
+.tact-chip[data-sync="displayed"] .tact-sync { color: #8dffb0; }
+.tact-chip[data-sync="pending"] .tact-sync,
+.tact-chip[data-sync="quota_wait"] .tact-sync { color: #ffc14d; }
+.tact-chip[data-sync="unconfirmed"] .tact-sync { color: #ff8d8d; }
+.tact-chip[data-sync="received"] .tact-sync { color: #7af0ff; }
+.tact-chip[data-sync="stored"] .tact-sync { color: #c5d0c8; }
+.tact-who::before { content: " · "; color: #8fa396; }
+.node-pill.alert {
+animation: node-blink 0.7s steps(2, jump-none) infinite;
+      background: #f0a202;
+      color: #1a1200;
+      border-color: #1a1200;
+    }
+    .tactical-alert {
+      animation: tactical-blink 0.7s steps(2, jump-none) infinite;
+      stroke-width: 8px !important;
+      fill-opacity: 0.62 !important;
+    }
+    @keyframes tactical-blink {
+      0%, 49% { stroke: #f0a202; fill: #f0a202; }
+      50%, 100% { stroke: #ff5a5a; fill: #ff5a5a; }
+    }
+    @keyframes node-blink {
+      0%, 49% { opacity: 1; background: #f0a202; color: #1a1200; box-shadow: 0 0 0 5px rgba(240, 162, 2, 0.9); }
+      50%, 100% { opacity: 0.15; background: #ff5a5a; color: #fff; box-shadow: 0 0 0 0 rgba(255, 90, 90, 0); }
+    }
+    .popup { font: 13px/1.4 "Segoe UI", sans-serif; }
+    .popup b { font-size: 14px; }
+    #drawbar {
+      position: absolute;
+      z-index: 500;
+      top: 8px;
+      left: 46px;
+      display: flex;
+      gap: 4px;
+    }
+    #drawbar button {
+      background: #1c2620;
+      color: #f4fff6;
+      border: 1px solid #4d6356;
+      border-radius: 3px;
+      padding: 2px 8px;
+      min-height: 30px;
+      font: 700 12px "Segoe UI", sans-serif;
+      cursor: pointer;
+    }
+    #drawbar button.active { background: #1f7a45; border-color: #3ddc6e; }
+    #drawbar button.holding { background: #8a2a2a; border-color: #ff5a5a; }
+    #drawbar button:disabled { opacity: 0.45; }
+    #drawbar span { color: #d7e6da; font: 11px "Segoe UI", sans-serif; align-self: center; }
+    #point-icons { display: flex; gap: 4px; align-items: center; }
+    #point-icons[hidden] { display: none !important; }
+    #drawbar span.measure-live {
+      background: #2a1840;
+      color: #f3e8ff;
+      border: 1px solid #c084fc;
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-weight: 700;
+    }
+    #drawbar { max-width: calc(100% - 58px); flex-wrap: wrap; }
+    #drawbar #mode-fit { background: #12324a; border-color: #6eb6ff; color: #cfe8ff; }
+    #draw-hint { color: #ffb000; font-weight: 700; }
+    /* Fond de carte simplifié (désaturé) pour l'opération. */
+    .maplibregl-map.desaturated canvas.maplibregl-canvas { filter: saturate(0.18) contrast(1.06) brightness(0.96); }
+    /* Indicateurs de bord pour les nœuds hors écran. */
+    #edge-hints { position: absolute; inset: 0; pointer-events: none; z-index: 400; overflow: hidden; }
+    .edge-hint {
+      position: absolute; transform: translate(-50%, -50%);
+      background: rgba(10, 14, 12, 0.92); color: #f4fff6;
+      border: 1px solid #6eb6ff; border-radius: 999px;
+      padding: 2px 8px; font: 700 11px/1.2 "Segoe UI", sans-serif;
+      white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,0.6);
+    }
+    .edge-hint .arrow { color: #6eb6ff; margin-right: 3px; }
+    /* Marqueur nœud : libellé plus grand, fond contrasté, âge + fraîcheur. */
+    .node-pill { font-size: 12px; padding: 1px 6px; }
+    .node-pill .fresh-dot {
+      display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+      margin-right: 4px; border: 1px solid rgba(0,0,0,0.6);
+    }
+    .node-pill .age { opacity: 0.85; font-size: 10px; font-weight: 600; margin-left: 4px; }
+    .node-pill.stale { opacity: 0.62; filter: grayscale(0.7); }
+    .measure-label {
+      background: transparent !important;
+      border: 0 !important;
+    }
+    .measure-label span {
+      display: inline-block;
+      background: #2a1840;
+      color: #f3e8ff;
+      border: 1px solid #c084fc;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font: 700 12px/1.3 "Segoe UI", sans-serif;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    }
+    .maplibregl-map.mode-point,
+    .maplibregl-map.mode-point .maplibregl-canvas { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%23f4fff6' stroke-width='2'/%3E%3Cpath d='M16 1v7M16 24v7M1 16h7M24 16h7' stroke='%23111' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23ff5a5a' stroke='%23111' stroke-width='1'/%3E%3C/svg%3E") 16 16, crosshair; }
+    .maplibregl-map.mode-zone,
+    .maplibregl-map.mode-zone .maplibregl-canvas { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpolygon points='5,24 11,6 27,9 23,26' fill='none' stroke='%23f0a202' stroke-width='2' stroke-dasharray='3 2'/%3E%3Ccircle cx='16' cy='16' r='2.2' fill='%23f4fff6'/%3E%3C/svg%3E") 16 16, crosshair; }
+    .maplibregl-map.mode-route,
+    .maplibregl-map.mode-route .maplibregl-canvas { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M6 24 L14 14 L22 18 L28 6' fill='none' stroke='%236eb6ff' stroke-width='2'/%3E%3Ccircle cx='28' cy='6' r='3' fill='%230b3d91' stroke='%23fff' stroke-width='1'/%3E%3C/svg%3E") 28 6, crosshair; }
+    .maplibregl-map.mode-measure,
+    .maplibregl-map.mode-measure .maplibregl-canvas { cursor: crosshair; }
+    .maplibregl-map.mode-select,
+    .maplibregl-map.mode-select .maplibregl-canvas { cursor: crosshair; }
+    .step-num {
+      width: 16px;
+      height: 16px;
+      border-radius: 8px;
+      background: #0b3d91;
+      color: #fff;
+      border: 1px solid #fff;
+      font: 700 10px/16px "Segoe UI", sans-serif;
+      text-align: center;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    }
+    .step-num.pick { background: #f0a202; color: #1a1200; }
+    #empty, #composer, #undo, #mail, #menu, #toasts {
+      position: absolute;
+      z-index: 600;
+      font-family: "Segoe UI", sans-serif;
+    }
+    #empty {
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(18, 24, 20, 0.9);
+      color: #f4fff6;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      top: 36px;
+      pointer-events: none;
+    }
+    #composer, #undo, #mail, #menu {
+      background: #121814;
+      color: #f4fff6;
+      border: 1px solid #4d6356;
+      border-radius: 6px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    }
+    #composer {
+      left: 46px;
+      right: 8px;
+      bottom: 8px;
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      padding: 3px 4px;
+      flex-wrap: wrap;
+    }
+    #composer strong { font-size: 12px; }
+    #composer-swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid #fff;
+      display: inline-block;
+      flex: 0 0 auto;
+    }
+    #composer-kind { font: 700 11px "Segoe UI", sans-serif; min-width: 72px; }
+    #composer-swatch[hidden], #composer-kind[hidden], .icon-chip[hidden] { display: none; }
+    #composer input {
+      height: 22px;
+      font: 12px "Segoe UI", sans-serif;
+      border-radius: 3px;
+      border: 1px solid #4d6356;
+      background: #1c2620;
+      color: #f4fff6;
+      padding: 0 4px;
+    }
+    #composer-id { width: 52px; }
+    #composer-note { flex: 1; min-width: 72px; }
+    #composer button, #undo button, #mail button, #menu button, .icon-chip {
+      height: 22px;
+      padding: 0 6px;
+      font: 700 11px "Segoe UI", sans-serif;
+      border-radius: 3px;
+      border: 1px solid #4d6356;
+      background: #1c2620;
+      color: #f4fff6;
+      cursor: pointer;
+    }
+    .icon-chip { display: inline-flex; align-items: center; gap: 4px; }
+    .icon-chip i {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      border: 1px solid rgba(0, 0, 0, 0.45);
+    }
+    .icon-chip[data-icon="0"] i { background: #3ddc6e; }
+    .icon-chip[data-icon="1"] i { background: #ff5a5a; }
+    .icon-chip[data-icon="2"] i { background: #f0a202; }
+    .icon-chip[data-icon="3"] i { background: #6eb6ff; }
+    .icon-chip.active { box-shadow: inset 0 0 0 2px #fff; }
+    .icon-chip.active[data-icon="0"] { background: #1f6b4a; border-color: #3ddc6e; }
+    .icon-chip.active[data-icon="1"] { background: #6b1f1f; border-color: #ff5a5a; }
+    .icon-chip.active[data-icon="2"] { background: #6b4a08; border-color: #f0a202; }
+    .icon-chip.active[data-icon="3"] { background: #1a3d6b; border-color: #6eb6ff; }
+    #undo { left: 46px; bottom: 12px; display: flex; gap: 8px; align-items: center; padding: 8px 10px; }
+    #undo[hidden], #composer[hidden], #mail[hidden], #menu[hidden], #empty[hidden] { display: none; }
+    #mail {
+      min-width: 220px;
+      max-width: min(340px, calc(100vw - 24px));
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #mail p { margin: 2px 0; font-size: 12px; }
+    #mail .hub-meta { color: #9cb5a4; font-size: 11px; line-height: 1.35; }
+    #mail .hub-head { display: flex; align-items: center; gap: 6px; }
+    #mail .hub-head strong { flex: 1; font-size: 14px; }
+    #mail #mail-close { min-width: 26px; height: 26px; padding: 0; font-weight: 800; }
+    #mail .hub-actions { display: flex; flex-wrap: wrap; gap: 3px; }
+    #mail .hub-actions button { height: 28px; min-width: 32px; font-size: 12px; }
+    #mail .hub-actions button.active { background: #1f7a45; border-color: #3ddc6e; }
+    /* Actions principales en évidence, secondaires en rangée compacte juste après. */
+    #mail .hub-actions button.hub-main { height: 34px; min-width: 56px; font-weight: 800; font-size: 13px; }
+    #mail .hub-actions .hub-sep { flex-basis: 100%; height: 1px; background: #31483c; margin: 2px 0; }
+    #mail .hub-actions button.hub-more-btn { opacity: 0.92; }
+    /* « Effacer » isolé, rouge. */
+    #mail #mail-danger { border-top: 1px solid #31483c; padding-top: 4px; margin-top: 4px; }
+    #mail #mail-danger[hidden] { display: none; }
+    #mail .hub-danger-btn { background: #3a1212 !important; color: #ff5a5a !important; border: 1px solid #ff5a5a !important; }
+    #menu { display: flex; flex-direction: column; min-width: 148px; padding: 2px; }
+    #menu button { text-align: left; }
+    #toasts { left: 46px; top: 72px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+    .toast {
+      background: #121814;
+      color: #f4fff6;
+      border: 2px solid #f0a202;
+      border-radius: 6px;
+      padding: 3px 6px;
+      max-width: 220px;
+      font-size: 12px;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    body.mission-night .maplibregl-map { background: #0a0e0c; filter: brightness(0.78) contrast(1.08) saturate(0.85); }
+    body.mission-night #drawbar button,
+    body.mission-big #drawbar button {
+      min-height: 28px;
+      padding: 4px 10px;
+      font-size: 13px;
+    }
+    body.mission-big #composer button, body.mission-big #composer input {
+      height: 30px;
+      font-size: 13px;
+    }
+    #mission-lock {
+      position: absolute;
+      inset: 0;
+      z-index: 700;
+      background: rgba(8, 12, 10, 0.28);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    #mission-lock.on { display: flex; }
+    #mission-lock span {
+      margin: 10px;
+      padding: 8px 12px;
+      background: #121814;
+      border: 1px solid #f0a202;
+      color: #f4fff6;
+      border-radius: 6px;
+      font: 700 12px "Segoe UI", sans-serif;
+    }
+    .mission-trace { stroke: #3ddc6e; stroke-width: 3; fill: none; opacity: 0.9; }
+    .mission-crumb { stroke-width: 2; fill: none; opacity: 0.75; }
+    .mission-replay {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #f0a202; border: 2px solid #1a1200;
+      box-shadow: 0 0 0 3px rgba(240,162,2,0.35);
+    }
+  </style>
+</head>
+<body>
+  <div id="mission-lock"><span data-i18n="map_lock_hint">Verrou carte — appui long pour ouvrir</span></div>
+  <div id="drawbar">
+    <button id="mode-point" type="button" data-i18n="map_btn_point" data-i18n-title="map_hint_point">Point</button>
+    <button id="mode-zone" type="button" data-i18n="map_btn_zone" data-i18n-title="map_hint_zone">Zone</button>
+    <button id="mode-route" type="button" data-i18n="map_btn_route" data-i18n-title="map_hint_route">Chemin</button>
+    <button id="mode-measure" type="button" data-i18n="map_btn_measure" data-i18n-title="map_hint_measure">Mesure</button>
+    <button id="route-drop" type="button" hidden title="−">−</button>
+    <button id="route-up" type="button" hidden title="↑">↑</button>
+    <button id="route-down" type="button" hidden title="↓">↓</button>
+    <button id="mode-select" type="button" data-i18n="map_btn_select" data-i18n-title="map_hint_select">Sélect.</button>
+    <button id="mode-done" type="button" data-i18n="map_btn_done">Terminer</button>
+    <button id="mode-cancel" type="button" data-i18n="map_btn_cancel">Annuler</button>
+    <button id="mode-wipe" type="button" data-i18n="map_btn_wipe">Tout effacer</button>
+    <button id="mode-fit" type="button" data-i18n="map_btn_fit">Tout voir</button>
+    <span id="draw-hint" aria-live="polite"></span>
+    <span id="point-icons" hidden>
+      <button type="button" data-icon="0" data-i18n="map_icon_generic">Générique</button>
+      <button type="button" data-icon="1" data-i18n="map_icon_danger">Danger</button>
+      <button type="button" data-icon="2" data-i18n="map_icon_rally">Rassemblement</button>
+      <button type="button" data-icon="3" data-i18n="map_icon_health">Santé</button>
+    </span>
+    <span id="draft-count" aria-live="polite"></span>
+  </div>
+  <div id="empty" data-i18n="map_empty_hint">Aucun point ni zone. Point pour poser, Zone pour tracer.</div>
+  <div id="toasts"></div>
+  <div id="composer" hidden>
+    <strong id="composer-title">Point</strong>
+    <i id="composer-swatch"></i>
+    <span id="composer-kind">Générique</span>
+    <input id="composer-id" type="number" min="0" max="65535" data-i18n-aria="field_id" aria-label="Identifiant">
+    <button class="icon-chip" type="button" data-icon="0"><i></i><span data-i18n="map_icon_generic">Générique</span></button>
+    <button class="icon-chip" type="button" data-icon="1"><i></i><span data-i18n="map_icon_danger">Danger</span></button>
+    <button class="icon-chip" type="button" data-icon="2"><i></i><span data-i18n="map_icon_rally">Rassemblement</span></button>
+    <button class="icon-chip" type="button" data-icon="3"><i></i><span data-i18n="map_icon_health">Santé</span></button>
+    <input id="composer-note" maxlength="80" data-i18n-placeholder="map_composer_comment" data-i18n-aria="map_composer_comment" placeholder="Commentaire" aria-label="Commentaire">
+    <button id="composer-ok" type="button" data-i18n="map_composer_place">Poser</button>
+    <button id="composer-cancel" type="button" data-i18n="map_btn_cancel">Annuler</button>
+  </div>
+  <div id="undo" hidden>
+    <span id="undo-text"></span>
+    <button id="undo-btn" type="button" data-i18n="map_btn_cancel">Annuler</button>
+  </div>
+  <div id="mail" hidden>
+    <div class="hub-head">
+      <strong id="mail-title"></strong>
+      <button id="mail-close" type="button" title="✕">✕</button>
+    </div>
+    <div id="mail-meta" class="hub-meta"></div>
+    <div id="mail-actions" class="hub-actions"></div>
+    <div id="mail-danger" class="hub-actions" hidden></div>
+  </div>
+  <div id="menu" hidden>
+    <button id="menu-delete" type="button" data-i18n="map_menu_delete">Supprimer</button>
+    <button id="menu-selection" type="button" data-i18n="map_menu_delete_selection">Supprimer la sélection</button>
+    <button id="menu-edit" type="button" data-i18n="map_menu_edit">Modifier</button>
+  </div>
+  <div id="map"></div>
+  <div id="edge-hints"></div>
+  <script>window.__TILE_ORIGIN__ = "__TILE_ORIGIN__";</script>
+  <script>window.__I18N__ = __I18N_CATALOG__;</script>
+  <script>
+  /* i18n helper : t(key, params) → texte localisé, repli sur la clé. */
+  window.t = function (key, params) {
+    var catalog = window.__I18N__ || {};
+    var text = catalog[key] != null ? String(catalog[key]) : String(key);
+    if (params) {
+      Object.keys(params).forEach(function (k) {
+        text = text.split("{" + k + "}").join(String(params[k]));
+      });
+    }
+    return text;
+  };
+  /* Applique les traductions data-i18n / data-i18n-title / data-i18n-placeholder. */
+  window.applyI18n = function (root) {
+    var scope = root || document;
+    scope.querySelectorAll("[data-i18n]").forEach(function (el) {
+      el.textContent = window.t(el.getAttribute("data-i18n"));
+    });
+    scope.querySelectorAll("[data-i18n-title]").forEach(function (el) {
+      el.title = window.t(el.getAttribute("data-i18n-title"));
+    });
+    scope.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {
+      el.placeholder = window.t(el.getAttribute("data-i18n-placeholder"));
+    });
+    scope.querySelectorAll("[data-i18n-aria]").forEach(function (el) {
+      el.setAttribute("aria-label", window.t(el.getAttribute("data-i18n-aria")));
+    });
+  };
+  </script>
+  <script src="/maplibre/maplibre-gl.js"></script>
+  <script src="/maplibre/map_bridge.js"></script>
+  <script src="/maplibre/map_page.js"></script>
+  <script>window.applyI18n();</script>
+</body>
+</html>
+

@@ -1,0 +1,11 @@
+{
+  "source": "PLAN IGN v2 (GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2) est documenté FXX + DROM (cartes.gouv.fr, mises à jour juillet 2026). Les rectangles sont les étendues géographiques publiées pour ces mêmes territoires dans les métadonnées BD ORTHO 2.0 (IGNF_BDORTHOr_2-0) : métropole, Guadeloupe, Martinique, Guyane, La Réunion, Mayotte. Pas un seul cadre métropole, pas une sonde tuile par tuile.",
+  "areas": [
+    {"id": "metropole", "west": -5.15, "south": 41.32, "east": 9.57, "north": 51.1},
+    {"id": "guadeloupe", "west": -61.82, "south": 15.82, "east": -60.99, "north": 16.52},
+    {"id": "martinique", "west": -61.24, "south": 14.38, "east": -60.8, "north": 14.89},
+    {"id": "guyane", "west": -54.61, "south": 2.1, "east": -51.61, "north": 5.76},
+    {"id": "reunion", "west": 55.21, "south": -21.4, "east": 55.85, "north": -20.86},
+    {"id": "mayotte", "west": 45.01, "south": -13.02, "east": 45.31, "north": -12.63}
+  ]
+}

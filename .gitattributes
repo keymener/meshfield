@@ -1,0 +1,14 @@
+# Fins de ligne : le dépôt est historiquement CRLF (projet Windows).
+# Ne pas renormaliser en LF : conversion désactivée pour préserver l'existant.
+* -text
+
+# Binaires : jamais de conversion de fins de ligne.
+*.pmtiles binary
+*.mbtiles binary
+*.jar binary
+*.png binary
+*.svg binary
+*.apk binary
+*.aab binary
+*.jks binary
+*.keystore binary

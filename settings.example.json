@@ -1,0 +1,15 @@
+{
+  "theme": "dark",
+  "ack_timeout_s": 60,
+  "silent_min": 10,
+  "battery_pct": 20,
+  "map_desaturated": false,
+  "quick_orders": [
+    "Retour base",
+    "Stop",
+    "Attente",
+    "Position ?",
+    "Rassembler ici",
+    "Urgence"
+  ]
+}

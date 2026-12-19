@@ -1,0 +1,2 @@
+-keep class org.meshtastic.proto.** { *; }
+-keep class com.squareup.wire.** { *; }
