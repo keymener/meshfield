@@ -719,9 +719,8 @@ class WindowTests(unittest.TestCase):
                 window.close()
                 APP.processEvents()
 
-    def test_node_hub_main_plus_danger(self) -> None:
-        """Phase 2 : popup nœud simplifiée = Écrire/Ordre rapide/Centrer en principal,
-        actions secondaires en rangée compacte, Effacer isolé rouge ; plus de chat ni de « Plus »."""
+    def test_node_hub_general_actions_and_legacy_mission_logic(self) -> None:
+        """Popup limité aux actions générales ; l'ancienne logique Mission reste appelable."""
         with tempfile.TemporaryDirectory() as folder:
             window = MainWindow(Path(folder))
             try:
@@ -735,11 +734,8 @@ class WindowTests(unittest.TestCase):
                 window._store.add("in", "!6tm2", "Alpha", "salut", channel=0, peer_id="!6tm2")
                 payload = window._node_hub_payload("!6tm2")
                 self.assertEqual([a["id"] for a in payload["main"]], ["write", "quick", "center"])
-                self.assertEqual(
-                    {a["id"] for a in payload["more"]},
-                    {"follow", "trace", "to_route", "multi", "rally"},
-                )
-                self.assertEqual([a["id"] for a in payload["danger"]], ["clear_trace"])
+                self.assertEqual(payload["more"], [])
+                self.assertEqual(payload["danger"], [])
                 self.assertNotIn("messages", payload)  # chat retiré de la popup
                 # « Effacer » demande confirmation : refus = trace conservée, oui = effacée
                 window._mission.primary.points = [(48.0, 2.0)]
@@ -888,7 +884,7 @@ class WindowTests(unittest.TestCase):
                 APP.processEvents()
 
     def test_phase4_map_payload_and_options(self) -> None:
-        """Phase 4 : payload carte (âge/fraîcheur/badge), fond désaturé persisté, bandeau repliable."""
+        """Payload carte et options générales, sans interface Mission exposée."""
         import time
 
         with tempfile.TemporaryDirectory() as folder:
@@ -926,12 +922,23 @@ class WindowTests(unittest.TestCase):
                     self.assertTrue(reloaded._desat_action.isChecked())
                 finally:
                     reloaded.close()
-                # plus de bandeau au-dessus de la carte : le résumé mission est
-                # un widget permanent de la barre de statut
+                # L'interface Mission est retirée, mais son moteur reste actif.
                 self.assertFalse(hasattr(window, "banner_toggle"))
+                self.assertFalse(hasattr(window, "menu_mission_btn"))
                 window._mission_refresh_banner()
                 self.assertTrue(window.mission_status.text())
-                self.assertIs(window.mission_status.parent(), window.statusBar())
+                self.assertIsNone(window.mission_status.parent())
+                self.assertFalse(window.mission_status.isVisible())
+                calls = []
+                window._map_js = calls.append
+                window._mission_push_chrome()
+                window._mission_push_traces()
+                self.assertEqual(calls, ["setMissionChrome({})", "setMissionTraces({})"])
+                window._mission.primary.points = [(48.0, 2.0), (48.1, 2.1)]
+                window._mission.primary.stamps = [0.0, 1.0]
+                window._mission_toggle_replay(True)
+                self.assertTrue(window._mission.replay_on)
+                self.assertFalse(window.mission_replay_slider.isVisible())
             finally:
                 window.close()
                 APP.processEvents()

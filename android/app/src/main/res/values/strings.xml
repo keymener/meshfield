@@ -111,16 +111,7 @@
     <string name="map_source_ign_ortho">Ortho IGN</string>
     <string name="map_source_ign_plan">Plan IGN</string>
     <string name="map_north_reset">N</string>
-    <string name="mission_alerts">Alertes</string>
-    <string name="mission_follow">Suivi</string>
-    <string name="mission_lock">Verrou</string>
-    <string name="mission_multi">Multi</string>
-    <string name="mission_night">Nuit</string>
     <string name="mission_objects">Objets</string>
-    <string name="mission_rally">Rally</string>
-    <string name="mission_replay">Replay</string>
-    <string name="mission_resume">Reprendre</string>
-    <string name="mission_tiles">Tuiles</string>
     <string name="mission_trace">Trace</string>
     <string name="mission_trace_off">Trace en pause.</string>
     <string name="mission_trace_on">Trace en cours.</string>
@@ -128,7 +119,6 @@
     <string name="mode_path">Chemin</string>
     <string name="mode_point">Point</string>
     <string name="mode_zone">Zone</string>
-    <string name="nav_mission">Mission</string>
     <string name="nav_off">OFF</string>
     <string name="nav_ok">OK</string>
     <string name="nav_on">ON</string>
@@ -253,7 +243,6 @@
     <string name="fetch_partial_named">%1$s : %2$s</string>
     <string name="help_campaign_tools">Objets, nouvelle campagne et partage. Nœuds et état du lien. Cache : jauge, limite, prefetch. Les actions au contour rouge demandent une confirmation.</string>
     <string name="help_channel_sheet">Choisir le canal radio actif.</string>
-    <string name="help_mission_sheet">Suivi cadre le nœud choisi. Trace locale. Alertes proximité/zone. Verrou = appui long pour ouvrir.</string>
     <string name="help_no_channels">Aucun canal reçu du nœud.</string>
     <string name="help_no_messages_node">Aucun message avec ce nœud.</string>
     <string name="help_no_nodes_channel">Aucun nœud sur ce canal.</string>
@@ -261,7 +250,6 @@
     <string name="help_peer_sync">Sync = l\'équipement distant a le même set campagne que toi (complet, en cours ou inconnu).</string>
     <string name="help_pose_rules">Point : chaque touche pose un brouillon, Terminer envoie. Zone ≥3 · Chemin ≥2 · Mesure = libre.</string>
     <string name="help_pose_sheet">Point / Zone / Chemin / Mesure, puis touche la carte.</string>
-    <string name="help_replay_scrub">Replay : scrub sur la trace enregistrée.</string>
     <string name="help_version">v%1$s</string>
     <string name="hint_edit_deleted">Objet effacé : modification impossible.</string>
     <string name="hint_edit_route_only">Seul un cheminement posé ici se modifie.</string>
@@ -310,7 +298,6 @@
     <string name="label_contact">Contact %1$s</string>
     <string name="label_no_gps">Pas de GPS</string>
     <string name="label_snr">SNR %1$s dB</string>
-    <string name="mission_to_path">→ Chemin</string>
     <string name="nav_cache_ok">CACHE: OK</string>
     <string name="nav_dm_hint">DM…</string>
     <string name="notice_alerts_off">Alertes off.</string>
@@ -337,7 +324,6 @@
     <string name="notice_trace_cleared">Trace effacée.</string>
     <string name="preset_position_reached">Position atteinte</string>
     <string name="sheet_channel">Canal</string>
-    <string name="sheet_mission">Mission</string>
     <string name="sheet_nodes">État nœuds</string>
     <string name="sheet_pose">Pose</string>
     <string name="sheet_tools">Outils</string>

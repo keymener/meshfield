@@ -1,23 +1,27 @@
 # Changelog
 
-Toutes les versions notables de **MeshField** (PC Python + Android).
-Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le numéro
-suit [SemVer](https://semver.org/lang/fr/) pragmatique (voir `docs/VERSIONING.md`).
+All notable versions of **MeshField** (Python PC + Android).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version number
+follows pragmatic [SemVer](https://semver.org/) (see `docs/VERSIONING.md`).
 
 ## [1.0.0] — 2026-12-19
 
-### Ajouté
+### Added
 
-- Première livraison de **MeshField**, application de terrain hors ligne pour nœuds Meshtastic sur PC Python et Android.
-- Messages canal et directs, carte hors ligne, positions et télémétrie des nœuds, suivi de mission, points, zones, chemins et synchronisation mesh pair-à-pair sur le port privé 256.
-- Interface français/anglais, journaux `meshfield.log`, User-Agent `MeshField` et packaging Windows `dist/MeshField/MeshField.exe`.
-- Nouvelle identité Android `org.meshfield.app` avec `versionCode` 1 : installation séparée de l’ancienne application, sans migration automatique de ses données.
+- Initial release of **MeshField**, an offline field application for Meshtastic nodes on Windows and Android.
+- Channel and direct messages, offline maps, node positions and telemetry, points, zones, paths, and peer-to-peer mesh synchronization over proprietary port 256.
+- French/English UI, `meshfield.log` logs, `MeshField` User-Agent, and Windows packaging at `dist/MeshField/MeshField.exe`.
+- New Android identity `org.meshfield.app` with `versionCode` 1: installs separately from the previous application, with no automatic data migration.
 
-### Changé
+### Changed
 
-- Numérotation initiale fixée à **1.0.0** pour le nouveau lancement de MeshField, sur la base du code fonctionnel précédent.
-- Package Python `meshfield`, package Android `org.meshfield.app` et thème `Theme.MeshField`.
+- Version numbering starts at **1.0.0** for the new MeshField launch, using the previous functional codebase.
+- Python package `meshfield`, Android package `org.meshfield.app`, and `Theme.MeshField` theme.
+
+### Removed
+
+- Mission menus, buttons, panels, summaries, and UI overlays are removed on PC and Android. Mission logic, data, and radio frames are retained for compatibility; general Campaign, Map, and Tools features remain available.
 
 ---
 
-Historique des versions antérieures : [`docs/CHANGELOG-avant-MeshField.md`](docs/CHANGELOG-avant-MeshField.md).
+Previous version history: [`docs/CHANGELOG-avant-MeshField.md`](docs/CHANGELOG-avant-MeshField.md).

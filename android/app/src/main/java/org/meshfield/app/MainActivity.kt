@@ -98,7 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 
-private enum class MapSheet { None, Mission, Pose, More, Node, Channel, Nodes }
+private enum class MapSheet { None, Pose, More, Node, Channel, Nodes }
 
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -359,7 +359,6 @@ private fun TacticalMap(
     val campaigns by model.radio.campaigns.collectAsState()
     val activeCampaign by model.radio.activeCampaign.collectAsState()
     val campaignPrompt by model.radio.campaignPrompt.collectAsState()
-    val mission by model.mission.collectAsState()
     val hubNum by model.hubNum.collectAsState()
     val mapFocus by model.mapFocus.collectAsState()
     val picked by model.picked.collectAsState()
@@ -420,7 +419,8 @@ private fun TacticalMap(
     val self = nodes.firstOrNull { it.self }
     val channelLabel = channels.firstOrNull { it.index == channel }?.label ?: I18n.t(R.string.channel_word)
     val drawing = mode != DrawMode.None
-    val big = mission.bigButtons
+    val big = false
+    val hiddenMission = remember { MissionUiState() }
     val lastMessage = messages.lastOrNull()
     val config = LocalConfiguration.current
     val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -478,7 +478,7 @@ private fun TacticalMap(
             hillshade = hillshade,
             alertKey = alertKey,
             pulseNode = pulseNode,
-            mission = mission,
+            mission = hiddenMission,
             mapFocus = mapFocus,
             mapAction = mapAction,
             tilePort = model.tiles,
@@ -704,12 +704,6 @@ private fun TacticalMap(
                         thumb = true,
                     ) { sheet = if (sheet == MapSheet.Pose) MapSheet.None else MapSheet.Pose }
                     TinyButton(
-                        stringResource(R.string.nav_mission),
-                        Amber,
-                        active = sheet == MapSheet.Mission || mission.followActive,
-                        thumb = true,
-                    ) { sheet = if (sheet == MapSheet.Mission) MapSheet.None else MapSheet.Mission }
-                    TinyButton(
                         stringResource(R.string.nav_tools),
                         Paper,
                         active = sheet == MapSheet.More,
@@ -763,13 +757,6 @@ private fun TacticalMap(
                         thumb = true,
                         modifier = Modifier.weight(1f),
                     ) { sheet = if (sheet == MapSheet.Pose) MapSheet.None else MapSheet.Pose }
-                    TinyButton(
-                        stringResource(R.string.nav_mission),
-                        Amber,
-                        active = sheet == MapSheet.Mission || mission.followActive,
-                        thumb = true,
-                        modifier = Modifier.weight(1f),
-                    ) { sheet = if (sheet == MapSheet.Mission) MapSheet.None else MapSheet.Mission }
                     TinyButton(
                         stringResource(R.string.nav_tools),
                         Paper,
@@ -828,27 +815,6 @@ private fun TacticalMap(
                             model.toggleMeasure()
                             dismissSheet()
                         },
-                        onClose = dismissSheet,
-                    )
-                    MapSheet.Mission -> MissionSheet(
-                        mission = mission,
-                        big = big,
-                        onFollow = model::toggleFollow,
-                        onResume = model::resumeFollow,
-                        onTrace = model::toggleTrace,
-                        onClearTrace = model::clearTrace,
-                        onToRoute = {
-                            model.convertTraceToRoute()
-                            dismissSheet()
-                        },
-                        onMulti = model::toggleMulti,
-                        onAlerts = model::toggleAlerts,
-                        onRally = model::placeRally,
-                        onNight = model::toggleNight,
-                        onTiles = { model.prefetchMissionTiles() },
-                        onReplay = model::toggleReplay,
-                        onScrub = model::scrubReplay,
-                        onLock = model::toggleLock,
                         onClose = dismissSheet,
                     )
                     MapSheet.More -> MoreSheet(
@@ -921,8 +887,6 @@ private fun TacticalMap(
                             NodeHubSheet(
                                 node = hub,
                                 self = self,
-                                mission = mission,
-                                picked = hub.num in picked,
                                 channelLabel = channelLabel,
                                 syncLabel = if (hub.self) {
                                     "—"
@@ -934,16 +898,7 @@ private fun TacticalMap(
                                 dm = hubDm,
                                 onDm = { hubDm = it.take(200) },
                                 big = big,
-                                onFollow = { model.hubFollow(hub.num) },
                                 onCenter = { model.centerOnVisibleNode() },
-                                onTrace = { model.hubToggleTrace(hub.num) },
-                                onClearTrace = model::clearTrace,
-                                onToRoute = {
-                                    model.convertTraceToRoute()
-                                    dismissSheet()
-                                },
-                                onMulti = { model.hubToggleMulti(hub.num) },
-                                onRally = { model.hubRally(hub.num) },
                                 onWrite = {
                                     if (!hub.self) destNum = hub.num
                                     dismissSheet()
@@ -1430,21 +1385,13 @@ private fun RadioJournalSheet(
 private fun NodeHubSheet(
     node: MeshNode,
     self: MeshNode?,
-    mission: MissionUiState,
-    picked: Boolean,
     channelLabel: String,
     syncLabel: String,
     messages: List<ChatLine>,
     dm: String,
     onDm: (String) -> Unit,
     big: Boolean,
-    onFollow: () -> Unit,
     onCenter: () -> Unit,
-    onTrace: () -> Unit,
-    onClearTrace: () -> Unit,
-    onToRoute: () -> Unit,
-    onMulti: () -> Unit,
-    onRally: () -> Unit,
     onWrite: () -> Unit,
     onSend: () -> Unit,
     onClose: () -> Unit,
@@ -1454,8 +1401,6 @@ private fun NodeHubSheet(
     } else {
         node.shortName
     }
-    val following = mission.followActive && mission.followNum == node.num
-    val tracing = mission.recordTrace && mission.followNum == node.num
     val meta = buildList {
         if (node.lastHeardMs > 0) {
             add(
@@ -1479,13 +1424,7 @@ private fun NodeHubSheet(
     HelpLine(stringResource(R.string.help_peer_sync))
     FlowActions(
         listOf(
-            Triple(stringResource(R.string.mission_follow), following) { onFollow() },
             Triple(stringResource(R.string.action_center), false) { onCenter() },
-            Triple(stringResource(R.string.mission_trace), tracing) { onTrace() },
-            Triple(stringResource(R.string.action_delete), false) { onClearTrace() },
-            Triple(stringResource(R.string.mission_to_path), false) { onToRoute() },
-            Triple(stringResource(R.string.mission_multi), picked && mission.multiBreadcrumb) { onMulti() },
-            Triple(stringResource(R.string.mission_rally), false) { onRally() },
             Triple(stringResource(R.string.action_write), false) { onWrite() },
         ),
         big = big,
@@ -1529,60 +1468,6 @@ private fun PoseSheet(
         TinyButton(stringResource(R.string.mode_measure), Amber, big = true, onClick = onMeasure)
     }
     HelpLine(stringResource(R.string.help_pose_rules))
-}
-
-@Composable
-private fun MissionSheet(
-    mission: MissionUiState,
-    big: Boolean,
-    onFollow: () -> Unit,
-    onResume: () -> Unit,
-    onTrace: () -> Unit,
-    onClearTrace: () -> Unit,
-    onToRoute: () -> Unit,
-    onMulti: () -> Unit,
-    onAlerts: () -> Unit,
-    onRally: () -> Unit,
-    onNight: () -> Unit,
-    onTiles: () -> Unit,
-    onReplay: () -> Unit,
-    onScrub: (Float) -> Unit,
-    onLock: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val resumeLabel = stringResource(R.string.mission_resume)
-    SheetHeader(stringResource(R.string.sheet_mission), mission.banner, onClose)
-    HelpLine(stringResource(R.string.help_mission_sheet))
-    FlowActions(
-        listOf(
-            Triple(stringResource(R.string.mission_follow), mission.followActive) { onFollow() },
-            Triple(resumeLabel, false) { onResume() },
-            Triple(stringResource(R.string.mission_trace), mission.recordTrace) { onTrace() },
-            Triple(stringResource(R.string.action_delete), false) { onClearTrace() },
-            Triple(stringResource(R.string.mission_to_path), false) { onToRoute() },
-            Triple(stringResource(R.string.mission_multi), mission.multiBreadcrumb) { onMulti() },
-            Triple(stringResource(R.string.mission_alerts), mission.alertsOn) { onAlerts() },
-            Triple(stringResource(R.string.mission_rally), false) { onRally() },
-            Triple(stringResource(R.string.mission_night), mission.night) { onNight() },
-            Triple(stringResource(R.string.mission_tiles), false) { onTiles() },
-            Triple(stringResource(R.string.mission_replay), mission.replayOn) { onReplay() },
-            Triple(stringResource(R.string.mission_lock), mission.lock) { onLock() },
-        ),
-        big = big,
-        enabledFor = { label -> if (label == resumeLabel) mission.followPaused else true },
-    )
-    if (mission.replayOn) {
-        HelpLine(stringResource(R.string.help_replay_scrub))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { step ->
-                TinyButton(
-                    "${(step * 100).toInt()}%",
-                    if (kotlin.math.abs(mission.replayRatio - step) < 0.01f) Green else Paper,
-                    big = big,
-                ) { onScrub(step) }
-            }
-        }
-    }
 }
 
 @Composable

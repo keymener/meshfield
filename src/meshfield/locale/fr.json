@@ -1,7 +1,6 @@
 {
   "app_name": "MeshField",
   "nav_pose": "Pose",
-  "nav_mission": "Mission",
   "nav_tools": "Outils",
   "nav_ok": "OK",
   "nav_text_hint": "Texto…",
@@ -523,7 +522,6 @@
   "status_campaign_colon": "Campagne : {name}",
   "status_campaign_default_name": "Campagne",
   "menu_mission_title": "Mission",
-  "menu_mission_tip": "Suivi, trace, alertes, rally, replay…",
   "menu_map_title": "Carte",
   "menu_map_tip": "Fond, import, tuiles, nuit…",
   "menu_tools_title": "Outils",

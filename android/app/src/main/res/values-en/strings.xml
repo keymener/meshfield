@@ -112,16 +112,7 @@
     <string name="map_source_ign_ortho">Ortho IGN</string>
     <string name="map_source_ign_plan">Plan IGN</string>
     <string name="map_north_reset">N</string>
-    <string name="mission_alerts">Alerts</string>
-    <string name="mission_follow">Follow</string>
-    <string name="mission_lock">Lock</string>
-    <string name="mission_multi">Multi</string>
-    <string name="mission_night">Night</string>
     <string name="mission_objects">Objects</string>
-    <string name="mission_rally">Rally</string>
-    <string name="mission_replay">Replay</string>
-    <string name="mission_resume">Resume</string>
-    <string name="mission_tiles">Tiles</string>
     <string name="mission_trace">Trace</string>
     <string name="mission_trace_off">Trace paused.</string>
     <string name="mission_trace_on">Trace recording.</string>
@@ -129,7 +120,6 @@
     <string name="mode_path">Path</string>
     <string name="mode_point">Point</string>
     <string name="mode_zone">Zone</string>
-    <string name="nav_mission">Mission</string>
     <string name="nav_off">OFF</string>
     <string name="nav_ok">OK</string>
     <string name="nav_on">ON</string>
@@ -254,7 +244,6 @@
     <string name="fetch_partial_named">%1$s: %2$s</string>
     <string name="help_campaign_tools">Objects, new campaign and sharing. Nodes and link status. Cache: gauge, limit, prefetch. Actions with a red outline ask for confirmation.</string>
     <string name="help_channel_sheet">Choose the active radio channel.</string>
-    <string name="help_mission_sheet">Follow frames the chosen node. Local trace. Proximity/zone alerts. Lock = long-press to open.</string>
     <string name="help_no_channels">No channel received from the node.</string>
     <string name="help_no_messages_node">No messages with this node.</string>
     <string name="help_no_nodes_channel">No nodes on this channel.</string>
@@ -262,7 +251,6 @@
     <string name="help_peer_sync">Sync = the remote device has the same campaign set as you (complete, in progress or unknown).</string>
     <string name="help_pose_rules">Point: each tap drops a draft, Finish sends. Zone ≥3 · Path ≥2 · Measure = free.</string>
     <string name="help_pose_sheet">Point / Zone / Path / Measure, then tap the map.</string>
-    <string name="help_replay_scrub">Replay: scrub on the recorded trace.</string>
     <string name="help_version">v%1$s</string>
     <string name="hint_edit_deleted">Object erased: editing impossible.</string>
     <string name="hint_edit_route_only">Only a path placed here can be edited.</string>
@@ -311,7 +299,6 @@
     <string name="label_contact">Contact %1$s</string>
     <string name="label_no_gps">No GPS</string>
     <string name="label_snr">SNR %1$s dB</string>
-    <string name="mission_to_path">→ Path</string>
     <string name="nav_cache_ok">CACHE: OK</string>
     <string name="nav_dm_hint">DM…</string>
     <string name="notice_alerts_off">Alerts off.</string>
@@ -338,7 +325,6 @@
     <string name="notice_trace_cleared">Trace cleared.</string>
     <string name="preset_position_reached">Position atteinte</string>
     <string name="sheet_channel">Channel</string>
-    <string name="sheet_mission">Mission</string>
     <string name="sheet_nodes">Node status</string>
     <string name="sheet_pose">Place</string>
     <string name="sheet_tools">Tools</string>

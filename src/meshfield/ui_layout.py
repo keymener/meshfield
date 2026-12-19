@@ -342,8 +342,6 @@ def build_layout(win) -> None:
     map_layout.setContentsMargins(0, 0, 0, 0)
     map_layout.setSpacing(2)
     map_layout.addWidget(win.mission_exit_focus)
-    # Le résumé mission (Trace … · Contact …) vit dans la barre de statut,
-    # en widget permanent à droite — plus de bandeau au-dessus de la carte.
     map_layout.addWidget(win.view, 1)
 
     # Rangée carte + panneau (HBox, pas Splitter).
@@ -361,7 +359,6 @@ def build_layout(win) -> None:
     mission_row.setContentsMargins(8, 4, 8, 4)
     mission_row.setSpacing(4)
     # Canal / campagne sont sur la TopBar.
-    mission_row.addWidget(win.menu_mission_btn)
     mission_row.addWidget(win.menu_map_btn)
     mission_row.addWidget(win.menu_tools_btn)
     mission_row.addWidget(win.mission_replay_slider)

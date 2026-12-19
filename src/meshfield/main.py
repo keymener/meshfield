@@ -402,7 +402,7 @@ class MainWindow(QMainWindow):
         self.setStatusBar(QStatusBar())
         self.statusBar().messageChanged.connect(self._on_status_message)
         self.statusBar().showMessage(t("status_bar_init"))
-        self.statusBar().addPermanentWidget(self.mission_status)
+        self.mission_status.hide()
         # Rebranche après layout : les boutons Campagne sont alors dans l’arbre Qt.
         self._wire_campaign_controls()
 
@@ -2331,11 +2331,7 @@ class MainWindow(QMainWindow):
                 action.setChecked(button.isChecked())
 
     def _build_chrome_menus(self) -> None:
-        """Barre allégée : Campagne visible + menus Mission / Carte / Outils."""
-        self.menu_mission_btn, mission_menu = self._chrome_menu_button(
-            t("menu_mission_title"),
-            t("menu_mission_tip"),
-        )
+        """Barre allégée : Campagne visible + menus Carte / Outils."""
         self.menu_map_btn, map_menu = self._chrome_menu_button(
             t("menu_map_title"),
             t("menu_map_tip"),
@@ -2344,21 +2340,11 @@ class MainWindow(QMainWindow):
             t("menu_tools_title"),
             t("menu_tools_tip"),
         )
-        for menu in (mission_menu, map_menu, tools_menu):
+        for menu in (map_menu, tools_menu):
             menu.setToolTipsVisible(True)
             menu.aboutToShow.connect(self._sync_menu_checks)
 
         pairs = [
-            (mission_menu, self.mission_follow, "mission_follow"),
-            (mission_menu, self.mission_resume, "mission_resume"),
-            (mission_menu, self.mission_trace, "mission_trace"),
-            (mission_menu, self.mission_clear_trace, "mission_clear_trace"),
-            (mission_menu, self.mission_to_route, "mission_to_route"),
-            (mission_menu, self.mission_multi, "mission_multi"),
-            (mission_menu, self.mission_alerts, "mission_alerts"),
-            (mission_menu, self.mission_rally, "mission_rally"),
-            (mission_menu, self.mission_replay, "mission_replay"),
-            (mission_menu, self.mission_lock, "mission_lock"),
             (map_menu, self.basemap_button, "basemap_button"),
             (map_menu, self.mission_night, "mission_night"),
             (tools_menu, self.objects_button, "objects_button"),
@@ -2392,7 +2378,6 @@ class MainWindow(QMainWindow):
         clear_act = tools_menu.addAction(t("menu_cache_clear"))
         clear_act.setToolTip(t("menu_cache_clear_tip"))
         clear_act.triggered.connect(self._clear_tile_cache)
-        self.mission_replay.toggled.connect(self._on_replay_chrome)
 
     def _set_map_desaturated(self, on: bool) -> None:
         """Fond simplifié/désaturé pour l'opération — persisté dans settings.json."""
@@ -2445,7 +2430,7 @@ class MainWindow(QMainWindow):
         column.setContentsMargins(4, 4, 4, 4)
         column.setSpacing(8)
         grouped = cards_by_group()
-        for group_key in ("mission", "carte", "dessin"):
+        for group_key in ("carte", "dessin"):
             cards = grouped.get(group_key) or []
             if not cards:
                 continue
@@ -2885,26 +2870,15 @@ class MainWindow(QMainWindow):
             t("label_channel_n", channel=work),
         )
         meta_parts.append(str(channel_name))
-        following = self._mission.follow_active and self._mission.follow_id == node_id
-        tracing = self._mission.record_trace and self._mission.follow_id == node_id
-        multi_on = self._mission.multi_breadcrumb and node_id in self._map_picks
-        # Fiche simplifiée : 2-3 actions principales, le reste derrière « Plus »,
-        # « Effacer » à part (danger, confirmé).
+        # Fiche simplifiée : les actions générales restent, les actions Mission
+        # demeurent dans le moteur sans être exposées dans cette popup.
         main_actions = [
             {"id": "write", "label": t("hub_action_write"), "tip": t("hub_action_write_tip")},
             {"id": "quick", "label": t("hub_quick"), "tip": t("hub_quick_tip")},
             {"id": "center", "label": t("hub_action_center"), "tip": t("hub_action_center_tip")},
         ]
-        more_actions = [
-            {"id": "follow", "label": t("hub_action_follow"), "active": following, "tip": t("hub_action_follow_tip")},
-            {"id": "trace", "label": t("hub_action_trace"), "active": tracing, "tip": t("hub_action_trace_tip")},
-            {"id": "to_route", "label": t("hub_action_to_route"), "tip": t("hub_action_to_route_tip")},
-            {"id": "multi", "label": t("hub_action_multi"), "active": multi_on, "tip": t("hub_action_multi_tip")},
-            {"id": "rally", "label": t("hub_rally"), "tip": t("hub_action_rally_tip")},
-        ]
-        danger_actions = [
-            {"id": "clear_trace", "label": t("hub_clear_trace"), "tip": t("hub_action_clear_trace_tip")},
-        ]
+        more_actions = []
+        danger_actions = []
         # Popup simplifiée : actions uniquement (le chat reste dans le panneau Messages).
         return {
             "id": node_id,
@@ -4857,7 +4831,7 @@ class MainWindow(QMainWindow):
         self._mission_set_lock(bool(on))
 
     def _on_replay_chrome(self, on: bool) -> None:
-        self.mission_replay_slider.setVisible(bool(on))
+        self.mission_replay_slider.hide()
 
     def _mission_toggle_replay(self, on: bool) -> None:
         self._mission.replay_on = bool(on)
@@ -4869,7 +4843,7 @@ class MainWindow(QMainWindow):
             self._mission.replay_on = False
             self.mission_replay_slider.hide()
             return
-        self.mission_replay_slider.setVisible(bool(on))
+        self.mission_replay_slider.hide()
         self._mission_push_traces()
         self._mission_refresh_banner()
 
@@ -4891,29 +4865,12 @@ class MainWindow(QMainWindow):
         self._open_preload_dialog(payload)
 
     def _mission_push_chrome(self) -> None:
-        payload = json.dumps(
-            {"night": self._mission.night, "lock": self._mission.lock, "big": self._mission.night},
-            ensure_ascii=True,
-        )
-        self._map_js(f"setMissionChrome({payload})")
+        # Le moteur conserve son état, mais aucun chrome Mission n'est exposé.
+        self._map_js("setMissionChrome({})")
 
     def _mission_push_traces(self) -> None:
-        crumbs = {
-            node_id: [[lat, lon] for lat, lon in buf.points]
-            for node_id, buf in self._mission.crumbs.items()
-            if len(buf.points) >= 2
-        }
-        replay = None
-        if self._mission.replay_on:
-            point = self._mission.primary.sample_at(self._mission.replay_ratio)
-            if point is not None:
-                replay = [point[0], point[1]]
-        payload = {
-            "primary": [[lat, lon] for lat, lon in self._mission.primary.points],
-            "crumbs": crumbs,
-            "replay": replay,
-        }
-        self._map_js(f"setMissionTraces({json.dumps(payload, ensure_ascii=True)})")
+        # Les buffers restent alimentés dans le moteur, sans traces ni replay à l'écran.
+        self._map_js("setMissionTraces({})")
 
     def _mission_ingest_positions(self) -> None:
         for node in self._nodes:
@@ -4951,7 +4908,7 @@ class MainWindow(QMainWindow):
                 zones.append((key, [(float(p[0]), float(p[1])) for p in pts]))
             elif item.get("kind") == "waypoint" and pts:
                 points.append((key, float(pts[0][0]), float(pts[0][1])))
-        events, inside, near = evaluate_geo_alerts(
+        _events, inside, near = evaluate_geo_alerts(
             lat,
             lon,
             zones,
@@ -4962,10 +4919,7 @@ class MainWindow(QMainWindow):
         )
         self._mission.alert_inside = inside
         self._mission.alert_near = near
-        for event in events:
-            self.statusBar().showMessage(event.label)
-            self.link_label.setText(event.label)
-            QApplication.beep()
+        # Les états inside/near restent calculés, sans alerte visuelle ou sonore Mission.
 
     def _mission_follow_point(self) -> tuple[float, float] | None:
         node_id = self._mission.follow_id or self._selected_node_id()
@@ -5008,10 +4962,8 @@ class MainWindow(QMainWindow):
             if force or self._mission.throttle_ready():
                 bounds = self._mission_current_bounds()
                 if bounds is not None:
+                    # Bornes toujours calculées pour la logique, sans cadrage caméra Mission.
                     south, west, north, east = bounds
-                    self._map_js(
-                        f"fitMissionBounds({south:.7f}, {west:.7f}, {north:.7f}, {east:.7f})"
-                    )
         self._mission_refresh_banner()
 
     def _mission_refresh_banner(self) -> None:
