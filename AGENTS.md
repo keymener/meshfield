@@ -5,33 +5,39 @@
 Les règles de référence du projet sont dans `.cursor/rules/` (format Cursor `.mdc`).
 **Les lire avant toute modif** ; en cas de divergence, le texte des `.mdc` fait foi :
 
-- `.cursor/rules/semver-changelog.mdc` — bump SemVer + CHANGELOG FR à chaque livraison
+- `.cursor/rules/semver-changelog.mdc` — bump SemVer + CHANGELOG **EN** à chaque livraison
 - `.cursor/rules/tactical-tx-pacing.mdc` — jamais de rafale d'émission tactique mesh
-- `.cursor/rules/no-auto-commit.mdc` — **ne jamais committer** : c'est l'utilisateur qui le fait
+- `.cursor/rules/no-auto-commit.mdc` — **ne jamais committer** : c'est l'utilisateur qui le fait,
+  avec un **message de commit en anglais**
 - `.cursor/rules/workflow-terrain.mdc` — workflow terrain complet (périmètre, séparation
   UI/radio/carte, hors-ligne, protocole binaire, quota radio, Android 7+, i18n, carto, SOLID)
 - `.cursor/rules/repo-hygiene.mdc` — dépôt publiable : pas de secrets / données personnelles /
   fichiers locaux suivis, `.gitignore` complet, audit `git ls-files` avant publication
 - `.cursor/rules/code-quality.mdc` — conventions Python/Kotlin/tests : logging vs `print()`,
-  type hints, exceptions tracées, `tests/conftest.py` (QApplication unique), `strings.xml`
-  sans orphelines, requirements pinnés
+  type hints, exceptions tracées, **commentaires/docstrings en anglais**, `tests/conftest.py`
+  (QApplication unique), `strings.xml` sans orphelines, requirements pinnés
 
 ## L'essentiel (résumé — les `.mdc` ci-dessus font foi)
 
 **Versioning (obligatoire à chaque livraison de code)** : bumper `VERSION` selon
 `docs/VERSIONING.md` (feat/capacité visible → **mineur** `x.Y.0` ; fix/durcissement/docs/tests
-→ **correctif** `x.y.Z` ; rupture protocole/reset store → **majeur**), ajouter une section FR
-dans `CHANGELOG.md` (`Ajouté`/`Corrigé`/`Changé`/`Retiré`), aligner
+→ **correctif** `x.y.Z` ; rupture protocole/reset store → **majeur**), ajouter une section
+**en anglais** dans `CHANGELOG.md` (`Added`/`Changed`/`Fixed`/`Removed`), aligner
 `src/meshfield/__init__.py` (`__version__`) et `android/app/build.gradle.kts`
 (`versionName` = même triplet, `versionCode` **+1 pour un même `applicationId`**), le tout
 **dans le même commit**. Exception « nouvelle app » : **1.0.0** et `versionCode` **1** avec
 un nouvel `applicationId`, un changelog initial et l’historique archivé.
-Jamais de feature livrée sans entrée changelog FR.
+Jamais de feature livrée sans entrée changelog (en anglais).
+
+**Langue (décision projet 2026-12-19)** : commentaires et docstrings **en anglais**,
+`CHANGELOG.md` **en anglais**, messages de commit **en anglais** (règle `code-quality.mdc`).
+Les textes visibles utilisateur restent i18n fr/en.
 
 **Commits** : ne **jamais** lancer `git commit`, `git push`, `git merge` ni créer de PR — c'est
-**l'utilisateur** qui committe (règle `.cursor/rules/no-auto-commit.mdc`), sauf demande
-explicite dans la session. À la place : lister les fichiers modifiés et rappeler que code +
-`VERSION` + `CHANGELOG.md` + alignements vont dans le **même commit**.
+**l'utilisateur** qui committe (règle `.cursor/rules/no-auto-commit.mdc`), avec un **message
+de commit en anglais**, sauf demande explicite dans la session. À la place : lister les
+fichiers modifiés et rappeler que code + `VERSION` + `CHANGELOG.md` + alignements vont
+dans le **même commit**.
 
 **Périmètre et honnêteté** : plan court sur l'arborescence réelle avant toute modif ; ne
 toucher que ce qui est demandé ; classe/API/protocole absent du dépôt → le dire, ne pas

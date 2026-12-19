@@ -2331,6 +2331,105 @@ class RadioLogicTests(unittest.TestCase):
         self.assertNotIn(77, worker._awaiting_tact)
         worker.close_port()
 
+    def test_link_mute_watchdog_detects_dead_node_and_recovers(self) -> None:
+        """Watchdog « lien muet » : silence RX total + TX wantAck sans réponse.
+
+        Reproduit la coupure du 2026-12-19 ~15:13 (nœud local muet sur le
+        port série alors que les TX wantAck s'empilaient sans réponse) : le
+        watchdog doit déclarer le lien muet une seule fois, ne pas se
+        déclencher sur un simple silence sans émission en attente, puis
+        rétablir le lien dès qu'un paquet rentre à nouveau.
+        """
+
+        class Fake:
+            def __init__(self) -> None:
+                self.closed = False
+                self.nodes = {
+                    "!0000000a": {
+                        "num": 10,
+                        "user": {"id": "!0000000a", "shortName": "ME", "longName": "Moi"},
+                    }
+                }
+                self.myInfo = None
+
+            def getMyNodeInfo(self):
+                return self.nodes["!0000000a"]
+
+            def getShortName(self):
+                return "ME"
+
+            def sendText(self, text, destinationId="^all", channelIndex=0, wantAck=False, onResponse=None):
+                return type("Packet", (), {"id": 42})()
+
+            def close(self):
+                self.closed = True
+
+        from meshfield.radio import LINK_MUTE_ACK_S, LINK_MUTE_SILENCE_S
+
+        fake = Fake()
+        worker = RadioWorker(interface_factory=lambda mode, port: fake)
+        events = []
+        worker.link_mute.connect(lambda mute, silence: events.append((mute, silence)))
+        worker.open_port("COM9")
+        now = 10_000.0
+
+        # TX wantAck (texte) → horodaté pour le watchdog.
+        worker.send_text("salut")
+        self.assertIn(42, worker._awaiting_since)
+
+        # Faux positifs évités tant que le lien n'est pas déclaré muet :
+        # silence RX long mais wantAck récent (< seuil) → rien.
+        worker._last_rx_at = now - (LINK_MUTE_SILENCE_S + 60)
+        worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S - 10)
+        worker._check_link_mute(now=now)
+        self.assertEqual(events, [])
+        # Silence RX long sans aucun TX wantAck en attente → rien.
+        worker._awaiting_since.clear()
+        worker._check_link_mute(now=now)
+        self.assertEqual(events, [])
+
+        # Silence RX long + wantAck ancien → lien muet, émis une seule fois.
+        worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S + 30)
+        worker._check_link_mute(now=now)
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0][0])
+        worker._check_link_mute(now=now + 5)
+        self.assertEqual(len(events), 1)
+
+        # Un paquet rentre à nouveau (auto-ACK du nœud local) → rétabli.
+        worker._last_rx_at = now + 20
+        worker._awaiting_since.clear()
+        worker._check_link_mute(now=now + 20)
+        self.assertEqual(len(events), 2)
+        self.assertFalse(events[1][0])
+
+        # La réception horodate bien le watchdog (chemin RX réel).
+        worker._on_text(
+            {"channel": 0, "fromId": "!0000000b", "decoded": {"text": "reçu"}},
+            interface=fake,
+        )
+        self.assertGreater(worker._last_rx_at, 0)
+
+        # ACK reçu → le TX wantAck sort de la surveillance.
+        worker.send_text("encore")
+        self.assertIn(42, worker._awaiting_since)
+        worker.onAckNak(
+            {
+                "fromId": "!0000000b",
+                "from": 11,
+                "decoded": {"requestId": 42, "routing": {"errorReason": "NONE"}},
+            }
+        )
+        self.assertNotIn(42, worker._awaiting_since)
+
+        # Lien fermé → watchdog désarmé, plus aucune émission « muet ».
+        worker._last_rx_at = now - (LINK_MUTE_SILENCE_S + 60)
+        worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S + 30)
+        worker.close_port()
+        self.assertFalse(worker._mute)
+        worker._check_link_mute(now=now + 100)
+        self.assertEqual(len(events), 2)
+
 
 class AppLogTests(unittest.TestCase):
     def test_ensure_stdio_restores_flush_when_none(self) -> None:

@@ -434,6 +434,8 @@
   "status_no_com_port": "Aucun port COM",
   "status_no_ble_node": "Aucun nœud Bluetooth",
   "status_radio_lost": "Radio perdue — {message}",
+  "status_link_mute": "Liaison nœud muette : aucun paquet reçu depuis {minutes} min. Vérifiez le nœud (alimentation, port) ou reconnectez-le.",
+  "status_link_recovered": "Liaison nœud rétablie.",
   "filter_active_channel": "Canal actif",
   "filter_checked_channel": "Cochés (canal)",
   "hint_enable_map_pin": "Active l'épingle carte d'un nœud pour l'afficher.",

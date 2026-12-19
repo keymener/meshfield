@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from meshfield.applog import (
     get_logger,
@@ -28,6 +29,14 @@ from meshfield.tactical import (
 
 log = get_logger("radio")
 TX_HOP_LIMIT = 3
+
+# Watchdog « lien nœud muet » : silence RX total alors qu'un TX wantAck reste
+# sans réponse. Seuils larges pour éviter les faux positifs : la sonde truth
+# part toutes les ~3 min et la réponse du nœud local arrive en 2–23 s quand
+# le lien est sain (constaté sur le terrain).
+LINK_MUTE_SILENCE_S = 240.0
+LINK_MUTE_ACK_S = 60.0
+LINK_MUTE_CHECK_MS = 5_000
 
 # Service GATT Meshtastic (identique Android / ble_interface).
 BLE_SERVICE_UUID = "6ba1b218-15a8-461f-9fa8-5dcae273eafd"
@@ -884,6 +893,8 @@ class RadioWorker(QObject):
     tactical_send_requested = Signal(dict)
     shutdown_requested = Signal()
     stopped = Signal()
+    # Watchdog lien muet : (muet, silence RX en secondes).
+    link_mute = Signal(bool, float)
 
     def __init__(self, interface_factory=None, scan_factory=None) -> None:
         super().__init__()
@@ -899,6 +910,14 @@ class RadioWorker(QObject):
         # Dédup RX mesh (PRIVATE_APP / texte) : id paquet → ordre d'arrivée.
         self._seen_mesh: dict[int, None] = {}
         self._scanning = False
+        # Watchdog lien muet : horodatage monotonic de tout paquet entrant et
+        # des TX wantAck encore sans réponse.
+        self._last_rx_at = 0.0
+        self._awaiting_since: dict[int, float] = {}
+        self._mute = False
+        self._mute_timer = QTimer(self)
+        self._mute_timer.setInterval(LINK_MUTE_CHECK_MS)
+        self._mute_timer.timeout.connect(self._check_link_mute)
 
     def _remember_mesh_rx(self, packet_id: int) -> bool:
         """True si ce mesh id est nouveau ; False si déjà vu (doublon LoRa)."""
@@ -912,6 +931,40 @@ class RadioWorker(QObject):
             oldest = next(iter(self._seen_mesh))
             self._seen_mesh.pop(oldest, None)
         return True
+
+    def _note_rx(self) -> None:
+        """Horodate tout paquet entrant : preuve que le lien nœud est vivant."""
+        self._last_rx_at = time.monotonic()
+
+    def _set_mute(self, mute: bool, silence_s: float) -> None:
+        if mute == self._mute:
+            return
+        self._mute = mute
+        if mute:
+            log.warning(
+                "Lien nœud muet : silence RX %.0fs, TX wantAck sans réponse",
+                silence_s,
+            )
+        else:
+            log.info("Lien nœud rétabli : paquets RX à nouveau reçus.")
+        self.link_mute.emit(mute, silence_s)
+
+    def _check_link_mute(self, now: float | None = None) -> None:
+        """Watchdog : lien « muet » si silence RX total ET TX wantAck sans réponse.
+
+        Les deux conditions évitent les faux positifs : seul sur le canal, un
+        nœud sain répond quand même à ses TX wantAck (auto-ACK local) ; et un
+        simple silence RX sans émission en attente ne suffit pas à conclure.
+        """
+        if self._interface is None:
+            return
+        instant = time.monotonic() if now is None else now
+        silence = instant - self._last_rx_at if self._last_rx_at else 0.0
+        oldest_unacked = max(
+            (instant - ts for ts in self._awaiting_since.values()), default=0.0
+        )
+        mute = silence >= LINK_MUTE_SILENCE_S and oldest_unacked >= LINK_MUTE_ACK_S
+        self._set_mute(mute, silence)
 
     @Slot(str, str)
     def open_link(self, mode: str, endpoint: str) -> None:
@@ -959,6 +1012,11 @@ class RadioWorker(QObject):
             my_info = getattr(interface, "myInfo", None)
             self._local_num = getattr(my_info, "my_node_num", None)
         log.info("Connecté %s endpoint=%s my_id=%s", kind, target, my_id or "?")
+        # Watchdog : la connexion compte comme activité RX ; le timer de
+        # surveillance démarre avec le lien.
+        self._last_rx_at = time.monotonic()
+        self._set_mute(False, 0.0)
+        self._mute_timer.start()
         self.connected.emit(target, my_id)
         self.nodes_changed.emit(self.snapshot())
         self.channels_changed.emit(list_channels(interface))
@@ -1004,7 +1062,10 @@ class RadioWorker(QObject):
         self._local_num = None
         self._awaiting.clear()
         self._awaiting_tact.clear()
+        self._awaiting_since.clear()
         self._seen_mesh.clear()
+        self._mute_timer.stop()
+        self._set_mute(False, 0.0)
         self._unsubscribe()
         if interface is not None:
             try:
@@ -1071,6 +1132,7 @@ class RadioWorker(QObject):
         packet_id = int(getattr(sent, "id", 0) or 0)
         if packet_id:
             self._awaiting[packet_id] = dest_id or ""
+            self._awaiting_since[packet_id] = time.monotonic()
         name = t("label_me")
         try:
             short = interface.getShortName()
@@ -1161,6 +1223,7 @@ class RadioWorker(QObject):
                 # Diffusion canal : dest vide → tout ACK NONE finalise (comme texte ^all).
                 self._awaiting[packet_id] = ""
                 self._awaiting_tact[packet_id] = tx_line
+                self._awaiting_since[packet_id] = time.monotonic()
             ack_label = "wantAck=1" if mesh_ack else "wantAck=0"
             log.info("%s mesh_id=%s %s", tx_line, packet_id or "?", ack_label)
             if log.isEnabledFor(logging.DEBUG):
@@ -1207,6 +1270,7 @@ class RadioWorker(QObject):
         if matched or reason != "NONE" or not dest_id:
             self._awaiting.pop(request_id, None)
             self._awaiting_tact.pop(request_id, None)
+            self._awaiting_since.pop(request_id, None)
         from_id = str(packet.get("fromId") or "") or "?"
         log.info(
             "RX routing id=%s matched=%s reason=%s dest=%s from=%s%s",
@@ -1331,11 +1395,13 @@ class RadioWorker(QObject):
     def _on_routing(self, packet, interface=None) -> None:
         if interface is not self._interface or not isinstance(packet, dict):
             return
+        self._note_rx()
         self._emit_delivery(packet)
 
     def _on_private(self, packet, interface=None) -> None:
         if interface is not self._interface or not isinstance(packet, dict):
             return
+        self._note_rx()
         decoded = packet.get("decoded") or {}
         port = decoded.get("portnum")
         if port not in (TACTICAL_PORT_NUM, "PRIVATE_APP", str(TACTICAL_PORT_NUM)):
@@ -1396,6 +1462,7 @@ class RadioWorker(QObject):
     def _on_text(self, packet, interface=None) -> None:
         if interface is not self._interface:
             return
+        self._note_rx()
         if isinstance(packet, dict):
             try:
                 mesh_id = int(packet.get("id") or 0)
@@ -1419,6 +1486,7 @@ class RadioWorker(QObject):
         del node
         if interface is not self._interface:
             return
+        self._note_rx()
         self.nodes_changed.emit(self.snapshot())
         self._emit_local()
 
@@ -1440,6 +1508,7 @@ class RadioWorker(QObject):
         """
         if interface is not self._interface:
             return
+        self._note_rx()
         if isinstance(packet, dict):
             try:
                 mesh_id = int(packet.get("id") or 0)
@@ -1470,6 +1539,9 @@ class RadioWorker(QObject):
         self._local_num = None
         self._awaiting.clear()
         self._awaiting_tact.clear()
+        self._awaiting_since.clear()
         self._seen_mesh.clear()
+        self._mute_timer.stop()
+        self._set_mute(False, 0.0)
         self._unsubscribe()
         self.disconnected.emit(t("status_connection_lost"))

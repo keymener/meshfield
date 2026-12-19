@@ -434,6 +434,8 @@
   "status_no_com_port": "No COM port",
   "status_no_ble_node": "No Bluetooth node",
   "status_radio_lost": "Radio lost — {message}",
+  "status_link_mute": "Node link mute: no packet received for {minutes} min. Check the node (power, port) or reconnect it.",
+  "status_link_recovered": "Node link recovered.",
   "filter_active_channel": "Active channel",
   "filter_checked_channel": "Checked (channel)",
   "hint_enable_map_pin": "Enable a node's map pin to show it.",

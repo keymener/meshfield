@@ -373,6 +373,8 @@ class MainWindow(QMainWindow):
         self._node_filter_mode = "all"  # all | actifs | noack | alertes
         self._my_id = ""
         self._link = "off"
+        self._link_mute = False
+        self._link_port = ""
         self._preloading = False
         self._cancel_preload = threading.Event()
         self._preload_thread: threading.Thread | None = None
@@ -458,6 +460,7 @@ class MainWindow(QMainWindow):
         self._worker.message_out.connect(self._on_message_out)
         self._worker.delivery.connect(self._on_delivery)
         self._worker.send_failed.connect(self._on_send_failed)
+        self._worker.link_mute.connect(self._on_link_mute)
 
         self.refresh_ports()
         self._fill_ble_devices([])
@@ -1064,6 +1067,8 @@ class MainWindow(QMainWindow):
 
     def _on_connected(self, port: str, my_id: str) -> None:
         self._link = "on"
+        self._link_mute = False
+        self._link_port = port
         self._ble_scanning = False
         self._my_id = my_id or ""
         # Ne pas wipe les hearers : remap par nom à l'arrivée de la table canaux.
@@ -1113,6 +1118,36 @@ class MainWindow(QMainWindow):
         self._update_buttons()
         self._refresh_heard_columns()
         self._log_event("lien", t("status_radio_lost", message=message))
+
+    @Slot(bool, float)
+    def _on_link_mute(self, mute: bool, silence_s: float) -> None:
+        """Watchdog du worker : le lien nœud est muet (ou rétabli).
+
+        Rend la coupure **visible** : libellé d'état, barre de statut et
+        journal. Tant que le lien est muet, les retries tactiques sont
+        suspendus dans `_flush_tactical_sync` (émettre dans le vide ne sert à
+        rien et martèle le quota) ; la sonde truth continue de sonder le nœud
+        pour détecter le rétablissement.
+        """
+        if self._link != "on":
+            self._link_mute = False
+            return
+        if mute == self._link_mute:
+            return
+        self._link_mute = mute
+        if mute:
+            text = t("status_link_mute", minutes=max(1, int(silence_s // 60)))
+            self.link_label.setText(text)
+            self.link_label.setStyleSheet("color: #f0533d; font-weight: 800;")
+            self.statusBar().showMessage(text)
+            self._log_event("lien", text)
+        else:
+            text = t("status_link_recovered")
+            self.link_label.setText(t("status_radio_connected", port=self._link_port))
+            self.link_label.setStyleSheet("color: #34d17a; font-weight: 800;")
+            self.statusBar().showMessage(text)
+            self._log_event("lien", text)
+        self._update_buttons()
 
     def _on_radio_error(self, message: str) -> None:
         self._link = "off"
@@ -3251,13 +3286,17 @@ class MainWindow(QMainWindow):
                 self._send_truth(reason="truth_probe")
                 paced = "truth"
             else:
-                due = self._sync.due(limit=1)
+                # Lien muet (watchdog) : retries, heal et node_status suspendus —
+                # émettre dans le vide ne sert à rien et martèle le quota. La
+                # sonde truth plus haut continue de sonder le nœud ; les objets
+                # restent « due » et repartent dès le rétablissement.
+                due = [] if self._link_mute else self._sync.due(limit=1)
                 if due:
                     self._emit_tactical(due[0][0], due[0][1], reason="retry")
                     paced = "retry"
                     detail = summarize_tactical(inspect_payload(due[0][0]), reason=paced)
                 else:
-                    heal = self._sync.heal_due(limit=1)
+                    heal = [] if self._link_mute else self._sync.heal_due(limit=1)
                     if heal:
                         self._emit_tactical(heal[0][0], heal[0][1], reason="heal")
                         paced = "heal"
@@ -3266,7 +3305,7 @@ class MainWindow(QMainWindow):
                         # 2ᵉ sync_req(0) — l'inventaire seul ne soignait pas les direction=in.
                         self._emit_tactical(encode_sync_req(0), reason="fetch_sync_retry")
                         paced = "fetch_sync_retry"
-                    elif time.monotonic() >= self._next_node_status_at:
+                    elif not self._link_mute and time.monotonic() >= self._next_node_status_at:
                         self._next_node_status_at = time.monotonic() + NODE_STATUS_EVERY_S
                         status = self._telemetry.encode_self_status_or_none()
                         if status is not None:

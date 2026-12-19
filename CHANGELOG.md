@@ -4,6 +4,12 @@ All notable versions of **MeshField** (Python PC + Android).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version number
 follows pragmatic [SemVer](https://semver.org/) (see `docs/VERSIONING.md`).
 
+## [1.0.1] — 2026-12-19
+
+### Fixed
+
+- PC: "mute node link" watchdog. When the local node stops answering (no incoming packet for 4 min while a `wantAck` transmission stays unanswered for 1 min), the UI now shows it — red status label, status bar message and event journal entry — instead of keeping « connected » and retrying tactical objects forever into the void. Retries, heal and `node_status` are paused while the link is mute (the truth probe keeps polling the node) and resume automatically on recovery.
+
 ## [1.0.0] — 2026-12-19
 
 ### Added
