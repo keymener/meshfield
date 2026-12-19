@@ -1121,13 +1121,13 @@ class MainWindow(QMainWindow):
 
     @Slot(bool, float)
     def _on_link_mute(self, mute: bool, silence_s: float) -> None:
-        """Watchdog du worker : le lien nœud est muet (ou rétabli).
+        """Worker watchdog: the node link is mute (or recovered).
 
-        Rend la coupure **visible** : libellé d'état, barre de statut et
-        journal. Tant que le lien est muet, les retries tactiques sont
-        suspendus dans `_flush_tactical_sync` (émettre dans le vide ne sert à
-        rien et martèle le quota) ; la sonde truth continue de sonder le nœud
-        pour détecter le rétablissement.
+        Makes the outage **visible**: status label, status bar and event
+        journal. While the link is mute, tactical retries are suspended in
+        `_flush_tactical_sync` (transmitting into the void achieves nothing
+        and hammers the quota); the truth probe keeps polling the node to
+        detect recovery.
         """
         if self._link != "on":
             self._link_mute = False
@@ -1286,8 +1286,36 @@ class MainWindow(QMainWindow):
                 merged[key] = extra[key]
         return merged
 
+    @staticmethod
+    def _keep_fresher_last_heard(node: dict, old: dict) -> dict:
+        """Keep the most recent ``last_heard`` between snapshot and UI state.
+
+        The meshtastic lib only refreshes its node-DB ``lastHeard`` on text and
+        NodeInfo packets — not on position/telemetry nor on tactical port 256
+        RX — while ``_touch_node_heard``/``_apply_node_status`` stamp fresh
+        epoch values here. A radio snapshot must never overwrite a fresher
+        value with the stale DB one (project rule: never let an older standard
+        source overwrite a newer proprietary one).
+        """
+        try:
+            new_stamp = float(node.get("last_heard") or 0.0)
+            old_stamp = float(old.get("last_heard") or 0.0)
+        except (TypeError, ValueError):
+            return node
+        if old_stamp > new_stamp:
+            return {**node, "last_heard": old.get("last_heard")}
+        return node
+
     def _on_nodes(self, nodes: list) -> None:
-        self._nodes = [self._with_peer_telemetry(node) for node in nodes]
+        previous = {str(node.get("id") or ""): node for node in self._nodes}
+        merged = []
+        for node in nodes:
+            item = self._with_peer_telemetry(node)
+            old = previous.get(str(item.get("id") or ""))
+            if old is not None:
+                item = self._keep_fresher_last_heard(item, old)
+            merged.append(item)
+        self._nodes = merged
         # Aligné Android : ensemencer les hearers depuis NodeInfo.channel dès le snapshot
         # (pas seulement après RX texto / tactique / télémétrie).
         self._seed_channel_hearers_from_nodes(self._nodes)
@@ -3286,10 +3314,10 @@ class MainWindow(QMainWindow):
                 self._send_truth(reason="truth_probe")
                 paced = "truth"
             else:
-                # Lien muet (watchdog) : retries, heal et node_status suspendus —
-                # émettre dans le vide ne sert à rien et martèle le quota. La
-                # sonde truth plus haut continue de sonder le nœud ; les objets
-                # restent « due » et repartent dès le rétablissement.
+                # Mute link (watchdog): retries, heal and node_status suspended —
+                # transmitting into the void achieves nothing and hammers the
+                # quota. The truth probe above keeps polling the node; objects
+                # stay "due" and resume as soon as the link recovers.
                 due = [] if self._link_mute else self._sync.due(limit=1)
                 if due:
                     self._emit_tactical(due[0][0], due[0][1], reason="retry")

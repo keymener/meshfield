@@ -4,6 +4,16 @@ All notable versions of **MeshField** (Python PC + Android).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version number
 follows pragmatic [SemVer](https://semver.org/) (see `docs/VERSIONING.md`).
 
+## [1.0.2] — 2026-12-19
+
+### Fixed
+
+- PC: node « last heard » age no longer reset by radio snapshots. The meshtastic lib only refreshes its node-DB `lastHeard` on text and NodeInfo packets — not on position/telemetry nor tactical port 256 RX — and every standard packet triggered a snapshot rebuild (`_on_nodes`) that overwrote the fresher tactical-RX timestamp with the stale DB value (field symptom: « 366 h 50 » + PERDU badge seconds after a contact). `_on_nodes` now keeps the most recent `last_heard` per node (never let an older standard source overwrite a newer proprietary one).
+
+### Changed
+
+- Code comments/docstrings of the mute-link watchdog (1.0.1) translated to English, per the project language rule.
+
 ## [1.0.1] — 2026-12-19
 
 ### Fixed

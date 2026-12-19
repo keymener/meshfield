@@ -2332,13 +2332,12 @@ class RadioLogicTests(unittest.TestCase):
         worker.close_port()
 
     def test_link_mute_watchdog_detects_dead_node_and_recovers(self) -> None:
-        """Watchdog « lien muet » : silence RX total + TX wantAck sans réponse.
+        """Mute-link watchdog: total RX silence + unanswered wantAck TX.
 
-        Reproduit la coupure du 2026-12-19 ~15:13 (nœud local muet sur le
-        port série alors que les TX wantAck s'empilaient sans réponse) : le
-        watchdog doit déclarer le lien muet une seule fois, ne pas se
-        déclencher sur un simple silence sans émission en attente, puis
-        rétablir le lien dès qu'un paquet rentre à nouveau.
+        Reproduces the 2026-12-19 ~15:13 outage (local node mute on the serial
+        port while wantAck TXs piled up unanswered): the watchdog must declare
+        the link mute exactly once, not fire on plain silence with nothing
+        awaiting an answer, then recover as soon as a packet comes back in.
         """
 
         class Fake:
@@ -2373,22 +2372,22 @@ class RadioLogicTests(unittest.TestCase):
         worker.open_port("COM9")
         now = 10_000.0
 
-        # TX wantAck (texte) → horodaté pour le watchdog.
+        # wantAck TX (text) -> timestamped for the watchdog.
         worker.send_text("salut")
         self.assertIn(42, worker._awaiting_since)
 
-        # Faux positifs évités tant que le lien n'est pas déclaré muet :
-        # silence RX long mais wantAck récent (< seuil) → rien.
+        # False positives avoided while the link is not declared mute:
+        # long RX silence but recent wantAck (< threshold) -> nothing.
         worker._last_rx_at = now - (LINK_MUTE_SILENCE_S + 60)
         worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S - 10)
         worker._check_link_mute(now=now)
         self.assertEqual(events, [])
-        # Silence RX long sans aucun TX wantAck en attente → rien.
+        # Long RX silence with no wantAck TX awaiting -> nothing.
         worker._awaiting_since.clear()
         worker._check_link_mute(now=now)
         self.assertEqual(events, [])
 
-        # Silence RX long + wantAck ancien → lien muet, émis une seule fois.
+        # Long RX silence + old wantAck -> mute link, emitted exactly once.
         worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S + 30)
         worker._check_link_mute(now=now)
         self.assertEqual(len(events), 1)
@@ -2396,21 +2395,21 @@ class RadioLogicTests(unittest.TestCase):
         worker._check_link_mute(now=now + 5)
         self.assertEqual(len(events), 1)
 
-        # Un paquet rentre à nouveau (auto-ACK du nœud local) → rétabli.
+        # A packet comes back in (local node auto-ACK) -> recovered.
         worker._last_rx_at = now + 20
         worker._awaiting_since.clear()
         worker._check_link_mute(now=now + 20)
         self.assertEqual(len(events), 2)
         self.assertFalse(events[1][0])
 
-        # La réception horodate bien le watchdog (chemin RX réel).
+        # Reception really timestamps the watchdog (real RX path).
         worker._on_text(
             {"channel": 0, "fromId": "!0000000b", "decoded": {"text": "reçu"}},
             interface=fake,
         )
         self.assertGreater(worker._last_rx_at, 0)
 
-        # ACK reçu → le TX wantAck sort de la surveillance.
+        # ACK received -> the wantAck TX leaves the watch list.
         worker.send_text("encore")
         self.assertIn(42, worker._awaiting_since)
         worker.onAckNak(
@@ -2422,7 +2421,7 @@ class RadioLogicTests(unittest.TestCase):
         )
         self.assertNotIn(42, worker._awaiting_since)
 
-        # Lien fermé → watchdog désarmé, plus aucune émission « muet ».
+        # Link closed -> watchdog disarmed, no more mute emission.
         worker._last_rx_at = now - (LINK_MUTE_SILENCE_S + 60)
         worker._awaiting_since[42] = now - (LINK_MUTE_ACK_S + 30)
         worker.close_port()

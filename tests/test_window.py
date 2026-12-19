@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -89,6 +90,48 @@ class WindowTests(unittest.TestCase):
                 visible = {node["id"] for node in window._visible_list_nodes()}
                 self.assertEqual(visible, {"!local", "!mate"})
                 self.assertNotIn("!pub1", visible)
+            finally:
+                window.close()
+                APP.processEvents()
+
+    def test_on_nodes_keeps_fresher_last_heard_than_radio_snapshot(self) -> None:
+        """A radio snapshot must not wipe a fresher last_heard (tactical RX).
+
+        The meshtastic lib only refreshes its node-DB lastHeard on text and
+        NodeInfo packets, not on position/telemetry nor tactical port 256 RX.
+        Each standard packet triggers a snapshot rebuild (_on_nodes): without
+        the merge, the fresh tactical timestamp was overwritten by the stale
+        DB value (observed in the field: "366 h 50" + PERDU badge right after
+        a contact a few seconds old).
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            window = MainWindow(Path(folder))
+            try:
+                now = int(time.time())
+                stale = now - 1_320_600  # ~15 days, like a stale node-DB value
+                peer = _node("!b", "Ben")
+                peer["last_heard"] = now
+                window._on_nodes([_node("!a", "Moi", local=True), peer])
+
+                # Tactical RX stamps a fresh value in the UI state...
+                window._touch_node_heard("!b")
+                fresh = next(n for n in window._nodes if n["id"] == "!b")
+                self.assertGreaterEqual(fresh["last_heard"], now)
+
+                # ...then a snapshot with a stale DB lastHeard arrives: the
+                # fresher UI value must survive the rebuild.
+                snap = _node("!b", "Ben")
+                snap["last_heard"] = stale
+                window._on_nodes([_node("!a", "Moi", local=True), snap])
+                kept = next(n for n in window._nodes if n["id"] == "!b")
+                self.assertGreaterEqual(kept["last_heard"], now)
+
+                # A snapshot with a NEWER value still wins.
+                newer = _node("!b", "Ben")
+                newer["last_heard"] = now + 60
+                window._on_nodes([_node("!a", "Moi", local=True), newer])
+                kept = next(n for n in window._nodes if n["id"] == "!b")
+                self.assertEqual(kept["last_heard"], now + 60)
             finally:
                 window.close()
                 APP.processEvents()

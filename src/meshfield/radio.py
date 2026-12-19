@@ -30,10 +30,10 @@ from meshfield.tactical import (
 log = get_logger("radio")
 TX_HOP_LIMIT = 3
 
-# Watchdog « lien nœud muet » : silence RX total alors qu'un TX wantAck reste
-# sans réponse. Seuils larges pour éviter les faux positifs : la sonde truth
-# part toutes les ~3 min et la réponse du nœud local arrive en 2–23 s quand
-# le lien est sain (constaté sur le terrain).
+# "Mute node link" watchdog: total RX silence while a wantAck TX stays
+# unanswered. Generous thresholds to avoid false positives: the truth probe
+# goes out every ~3 min and the local node's answer arrives within 2–23 s
+# when the link is healthy (field observation).
 LINK_MUTE_SILENCE_S = 240.0
 LINK_MUTE_ACK_S = 60.0
 LINK_MUTE_CHECK_MS = 5_000
@@ -893,7 +893,7 @@ class RadioWorker(QObject):
     tactical_send_requested = Signal(dict)
     shutdown_requested = Signal()
     stopped = Signal()
-    # Watchdog lien muet : (muet, silence RX en secondes).
+    # Mute-link watchdog: (mute, RX silence in seconds).
     link_mute = Signal(bool, float)
 
     def __init__(self, interface_factory=None, scan_factory=None) -> None:
@@ -910,8 +910,8 @@ class RadioWorker(QObject):
         # Dédup RX mesh (PRIVATE_APP / texte) : id paquet → ordre d'arrivée.
         self._seen_mesh: dict[int, None] = {}
         self._scanning = False
-        # Watchdog lien muet : horodatage monotonic de tout paquet entrant et
-        # des TX wantAck encore sans réponse.
+        # Mute-link watchdog: monotonic timestamp of any incoming packet and
+        # of wantAck TXs still awaiting an answer.
         self._last_rx_at = 0.0
         self._awaiting_since: dict[int, float] = {}
         self._mute = False
@@ -933,7 +933,7 @@ class RadioWorker(QObject):
         return True
 
     def _note_rx(self) -> None:
-        """Horodate tout paquet entrant : preuve que le lien nœud est vivant."""
+        """Timestamp any incoming packet: proof the node link is alive."""
         self._last_rx_at = time.monotonic()
 
     def _set_mute(self, mute: bool, silence_s: float) -> None:
@@ -950,11 +950,11 @@ class RadioWorker(QObject):
         self.link_mute.emit(mute, silence_s)
 
     def _check_link_mute(self, now: float | None = None) -> None:
-        """Watchdog : lien « muet » si silence RX total ET TX wantAck sans réponse.
+        """Watchdog: link is "mute" on total RX silence AND unanswered wantAck TX.
 
-        Les deux conditions évitent les faux positifs : seul sur le canal, un
-        nœud sain répond quand même à ses TX wantAck (auto-ACK local) ; et un
-        simple silence RX sans émission en attente ne suffit pas à conclure.
+        Both conditions avoid false positives: alone on the channel, a healthy
+        node still answers its own wantAck TXs (local auto-ACK); and plain RX
+        silence with nothing awaiting an answer is not enough to conclude.
         """
         if self._interface is None:
             return
@@ -1012,8 +1012,8 @@ class RadioWorker(QObject):
             my_info = getattr(interface, "myInfo", None)
             self._local_num = getattr(my_info, "my_node_num", None)
         log.info("Connecté %s endpoint=%s my_id=%s", kind, target, my_id or "?")
-        # Watchdog : la connexion compte comme activité RX ; le timer de
-        # surveillance démarre avec le lien.
+        # Watchdog: the connection counts as RX activity; the monitoring
+        # timer starts with the link.
         self._last_rx_at = time.monotonic()
         self._set_mute(False, 0.0)
         self._mute_timer.start()
