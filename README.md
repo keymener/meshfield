@@ -152,10 +152,3 @@ docs/                       versioning, robustesse radio, packaging, journaux
 packaging/                  build Windows PyInstaller (one-folder)
 settings.example.json       exemple de configuration opérateur
 ```
-
-## Contribution
-
-Règles du projet dans `AGENTS.md` et `.cursor/rules/` (SemVer + CHANGELOG FR à
-chaque livraison, pas de commit automatique, pacing TX tactique, séparation
-UI/radio/carte, i18n, Android 7.0+). Les binaires de `data/`, `dist/`,
-`web/` et les artefacts de build ne sont pas commités (voir `.gitignore`).
