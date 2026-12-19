@@ -1,58 +1,58 @@
-# Versioning (SemVer pragmatique)
+# Versioning (pragmatic SemVer)
 
-Source de vérité du numéro public : fichier `VERSION` à la racine (ex. `1.0.0`).
+Source of truth for the public version number: the `VERSION` file at the root (e.g. `1.0.0`).
 
-Les clients **doivent** afficher / empaqueter le **même** triplet `MAJOR.MINOR.PATCH`
-que `VERSION`. Aucune CI GitHub n’est obligatoire pour bumper : la bump est manuelle.
+Clients **must** display / package the **same** `MAJOR.MINOR.PATCH` triplet
+as `VERSION`. No GitHub CI is required to bump: the bump is manual.
 
-## Règles de bump
+## Bump rules
 
-| Changement | Bump | Exemple |
+| Change | Bump | Example |
 |---|---|---|
-| Nouvelle capacité utilisateur (objet, sync, UX visible, API radio) | **mineur** (`1.0.0` → `1.1.0`) | Commits / PR de type `feat` |
-| Correction de bug, durcissement, doc, tests, refacto sans feature | **correctif** (`1.0.0` → `1.0.1`) | `fix`, `docs`, `chore`, `test`, `refactor` |
-| Rupture volontaire (protocole incompatible, reset store, retrait API) | **majeur** (`1.0.0` → `2.0.0`) | Rare ; documenter dans `CHANGELOG.md` |
+| New user-facing capability (object, sync, visible UX, radio API) | **minor** (`1.0.0` → `1.1.0`) | `feat`-type commits / PRs |
+| Bug fix, hardening, doc, tests, refactor without feature | **patch** (`1.0.0` → `1.0.1`) | `fix`, `docs`, `chore`, `test`, `refactor` |
+| Voluntary breaking change (incompatible protocol, store reset, API removal) | **major** (`1.0.0` → `2.0.0`) | Rare; document in `CHANGELOG.md` |
 
-- Le **patch** repart à `0` après un bump mineur ou majeur.
-- Le **mineur** repart à `0` après un bump majeur.
-- Pré-releases (`1.1.0-rc.1`) sont optionnelles ; en pratique on bump proprement à la livraison.
+- The **patch** resets to `0` after a minor or major bump.
+- The **minor** resets to `0` after a major bump.
+- Pre-releases (`1.1.0-rc.1`) are optional; in practice we bump cleanly at release time.
 
-## Réinitialisation pour une nouvelle application
+## Reset for a new application
 
-Une nouvelle identité de produit peut repartir en `1.0.0`, même en réutilisant du code
-existant. Dans ce cas, archiver l’ancien `CHANGELOG.md`, créer une entrée initiale et
-documenter la reprise du code. Sur Android, la remise du `versionCode` à `1` exige un
-nouvel `applicationId` ; pour une mise à jour de l’app existante, il reste monotone.
+A new product identity may start over at `1.0.0`, even when reusing existing
+code. In that case, archive the old `CHANGELOG.md`, create an initial entry and
+document the code takeover. On Android, resetting `versionCode` to `1` requires a
+new `applicationId`; for an update of the existing app, it stays monotone.
 
-## Où synchroniser le numéro
+## Where to sync the number
 
-Après avoir édité `VERSION` et `CHANGELOG.md` :
+After editing `VERSION` and `CHANGELOG.md`:
 
 ### 1. Python (`src/meshfield/__init__.py`)
 
 ```python
-__version__ = "1.0.0"  # même valeur que VERSION
+__version__ = "1.0.0"  # same value as VERSION
 ```
 
 ### 2. Android (`android/app/build.gradle.kts`)
 
 ```kotlin
 defaultConfig {
-    versionName = "1.0.0"  // même valeur que VERSION
-    versionCode = 1        // +1 par release pour un même applicationId
+    versionName = "1.0.0"  // same value as VERSION
+    versionCode = 1        // +1 per release for the same applicationId
 }
 ```
 
-- `versionName` = SemVer lisible (égal à `VERSION`).
-- `versionCode` = compteur Play / sideload **monotone pour un même `applicationId`** :
-  l’incrémenter à chaque APK publié (`1.0.0` → 1, `1.0.1` → 2, `1.1.0` → 3, …).
-  La remise à `1` est réservée à une nouvelle app avec un nouvel `applicationId`.
+- `versionName` = human-readable SemVer (equal to `VERSION`).
+- `versionCode` = Play / sideload counter **monotone for the same `applicationId`**:
+  increment it with each published APK (`1.0.0` → 1, `1.0.1` → 2, `1.1.0` → 3, …).
+  Resetting to `1` is reserved for a new app with a new `applicationId`.
 
-## Checklist release
+## Release checklist
 
-1. Décider du bump (feat → mineur, fix → correctif), ou documenter une exception « nouvelle app ».
-2. Mettre à jour `VERSION`.
-3. Ajouter une section dans `CHANGELOG.md` (`Ajouté` / `Corrigé` / `Changé` / `Retiré`).
-4. Aligner `__version__` et `versionName` ; incrémenter `versionCode`, ou le fixer à `1`
-   uniquement avec un nouvel `applicationId`.
-5. Vérifier manuellement PC + Android (pas de pipeline GitHub requis).
+1. Decide the bump (feat → minor, fix → patch), or document a "new app" exception.
+2. Update `VERSION`.
+3. Add a section to `CHANGELOG.md` (`Added` / `Fixed` / `Changed` / `Removed`).
+4. Align `__version__` and `versionName`; increment `versionCode`, or set it to `1`
+   only with a new `applicationId`.
+5. Manually verify PC + Android (no GitHub pipeline required).

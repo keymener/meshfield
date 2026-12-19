@@ -1,143 +1,143 @@
-# Robustesse des échanges radio
+# Radio exchange robustness
 
-Mécanismes déjà en place (PC + Android) pour que textos et objets tactiques
-survivent aux pertes LoRa, aux déconnexions et aux révisions concurrentes.
+Mechanisms already in place (PC + Android) so that texts and tactical objects
+survive LoRa losses, disconnections and concurrent revisions.
 
-## Vue d’ensemble
+## Overview
 
 ```
-Émission locale → file / retries → LoRa (port 256 ou TEXT)
+Local TX → queue / retries → LoRa (port 256 or TEXT)
        ↑                                    │
-       └── ACK / inventaire / sync_req ←────┘
-Réception → (Android: decrypt canal) → LWW / tombstone → store + UI (+ notif)
+       └── ACK / inventory / sync_req ←────┘
+RX → (Android: channel decrypt) → LWW / tombstone → store + UI (+ notif)
 ```
 
-## Campagne mesh (`0x09`)
+## Mesh campaign (`0x09`)
 
-- À la création / bascule : **annoncer la campagne avant** l’inventaire.
-- Si le quota refuse l’annonce : file prioritaire au tic (`campaign_announce_retry`),
-  inventaire ensuite.
-- Sans `0x09`, le pair peut garder un mapping périmé et accepter des objets
-  d’une autre campagne (filtre « même campagne » trompé).
+- On creation / switch: **announce the campaign before** the inventory.
+- If the quota refuses the announce: priority queue at the tick (`campaign_announce_retry`),
+  inventory afterwards.
+- Without `0x09`, the peer may keep a stale mapping and accept objects from
+  another campaign ("same campaign" filter fooled).
 
-## Accusés de réception (ACK `0x03`)
+## Reception acknowledgements (ACK `0x03`)
 
-- Après enregistrement d’un objet reçu, le poste renvoie un ACK portant **kind**, **object_id** et **CRC32** du payload.
-- L’émetteur suit chaque envoi dans `TacticalSync` : statut « en attente » puis « affiché » si CRC concordant.
-- **Anti-rafale** : pas de renvoi d’ACK identique avant `ACK_GAP` (~15 s) ; file d’attente **dédupliquée** (même payload → une seule entrée).
-- ACK d’affichage en **`wantAck=0`** mesh (comme `node_status`) : pas de rafale ACK/NAK radio ni `MAX_RETRANSMIT` sur EU_868.
-- Sans ACK après les tentatives : statut « non confirmé » (l’objet reste en local).
+- After storing a received object, the station sends back an ACK carrying **kind**, **object_id** and the payload **CRC32**.
+- The sender tracks each send in `TacticalSync`: "pending" status then "displayed" if CRC matches.
+- **Anti-burst**: no identical ACK resend before `ACK_GAP` (~15 s); **deduplicated** waiting queue (same payload → single entry).
+- Display ACK in mesh **`wantAck=0`** (like `node_status`): no radio ACK/NAK burst nor `MAX_RETRANSMIT` on EU_868.
+- Without ACK after the attempts: "unconfirmed" status (the object stays local).
 
-## Retries et timeouts (couche tactique)
+## Retries and timeouts (tactical layer)
 
-| Paramètre | Valeur | Effet |
+| Parameter | Value | Effect |
 |---|---|---|
-| `RETRY_AFTER` | 20 s | Espacement entre retransmissions |
-| `MAX_ATTEMPTS` | 3 | Puis abandon des retries auto |
-| `INVENTORY_EVERY` | 180 s | Inventaire périodique |
-| `HEAL_IMMEDIATE` | 1 | Max paquets heal/catch-up émis d’un coup |
-| `INVENTORY_HEAL_LIMIT` | 6 | Plafond historique (files) ; l’émission reste à 1/tic |
-| `HEAL_GAP` | 15 s | Pause entre paquets de la file heal/catch (PC + Android) |
-| `RESEND_COOLDOWN` | 60 s | Évite le spam de renvoi |
-| `FETCH_REPEAT` | 45 s | Second `sync_req` pendant une récupération |
-| `FETCH_DEADLINE` | 90 s | Verdict Complet / Partiel |
-| `DUTY_CYCLE_HOLD` | profil local | Après `DUTY_CYCLE_LIMIT` : pause (durée = profil région/modem) |
-| Intervalle min TX | profil local | Ex. ~10 s sous région duty-limited + LongFast ; ~5 s si ouvert (US…) |
+| `RETRY_AFTER` | 20 s | Spacing between retransmissions |
+| `MAX_ATTEMPTS` | 3 | Then auto retries abandoned |
+| `INVENTORY_EVERY` | 180 s | Periodic inventory |
+| `HEAL_IMMEDIATE` | 1 | Max heal/catch-up packets sent at once |
+| `INVENTORY_HEAL_LIMIT` | 6 | Historical ceiling (queues); TX stays at 1/tick |
+| `HEAL_GAP` | 15 s | Pause between heal/catch queue packets (PC + Android) |
+| `RESEND_COOLDOWN` | 60 s | Avoids resend spam |
+| `FETCH_REPEAT` | 45 s | Second `sync_req` during a recovery |
+| `FETCH_DEADLINE` | 90 s | Complete / Partial verdict |
+| `DUTY_CYCLE_HOLD` | local profile | After `DUTY_CYCLE_LIMIT`: pause (duration = region/modem profile) |
+| Min TX interval | local profile | E.g. ~10 s under duty-limited region + LongFast; ~5 s if open (US…) |
 
-Cadence commune PC (`tactical.py` / `radio_quota.py`) et Android (`TacticalCodec` / `RadioQuota` / `TacticalSync`).
+Cadence shared by PC (`tactical.py` / `radio_quota.py`) and Android (`TacticalCodec` / `RadioQuota` / `TacticalSync`).
 
-### Quota radio (région / modem du nœud local)
+### Radio quota (region / modem of the local node)
 
-Le débit et la saturation se calculent depuis la **région** et le **modem** lus sur
-le **nœud local** (PC : `describe_local_device` ; Android : `FromRadio.config.lora`).
-Deux pairs peuvent différer : chacun pace **son** radio. Aucune région n’est codée
-en dur comme unique. Région inconnue → profil **prudent**.
+Rate and saturation are computed from the **region** and **modem** read on the
+**local node** (PC: `describe_local_device`; Android: `FromRadio.config.lora`).
+Two peers may differ: each paces **its own** radio. No region is hardcoded as the
+only one. Unknown region → **prudent** profile.
 
-États : `ok` / `deferred` (intervalle profil) / `held` (`DUTY_CYCLE_LIMIT`).
-Journal : `Sync tic why=duty_hold|quota_wait … profile=REGION/MODEM`.
-UI : pause quota vs envoi différé. Reprise **1 paquet** via le tic ; wantAck inchangé.
+States: `ok` / `deferred` (profile interval) / `held` (`DUTY_CYCLE_LIMIT`).
+Journal: `Sync tic why=duty_hold|quota_wait … profile=REGION/MODEM`.
+UI: quota pause vs deferred send. Resume **1 packet** via the tick; wantAck unchanged.
 
-### Invariant : jamais tout d’un coup
+### Invariant: never all at once
 
-**Ne jamais** vider inventaire, heal, catch-up ou tombstones en une seule salve mesh.
-Le flush PC/Android (~**1 paquet / 5 s**) rythme retry, heal, inventaire multi-trames et wipe.
-Sous congestion : **objets vivants avant tombstones** ; pas de re-heal d’un tombstone déjà confirmé (ACK / inventaire).
+**Never** empty inventory, heal, catch-up or tombstones in a single mesh salvo.
+The PC/Android flush (~**1 packet / 5 s**) paces retry, heal, multi-frame inventory and wipe.
+Under congestion: **living objects before tombstones**; no re-heal of an already confirmed tombstone (ACK / inventory).
 
-## Digest de vérité (`0x0B`) puis inventaire
+## Truth digest (`0x0B`) then inventory
 
-Probe LoRa courte (~34 B) avant l’inventaire multi-trames :
+Short LoRa probe (~34 B) before the multi-frame inventory:
 
-1. **Truth (`0x0B`)** : `campaign_id` + `alive_count` / `tomb_count` + `max_updated_at` +
-   `set_crc` / `tomb_crc` (CRC32 des empreintes `(kind, id, crc)` **triées**).
-2. Même digest → **aligné** (pas d’inventaire) ; Envoyé marqué complet pour ce pair.
-3. Digest divergent (même campagne) :
-   - **Riche** (`alive` local > remote) : push catch-up ; si le `set_crc` distant est un snapshot local connu → **delta** seulement, sinon **full**.
-   - **Pauvre** : inventaire local (`truth_pull_inventory`) pour que le riche soigne les trous — **pas** de `sync_req(0)` (évite de réinitialiser la file riche).
-   - Tailles égales mais CRC ≠ : inventaire cadencé (`truth_mismatch`).
-   - Cooldown 60 s/pair ; offer voisin (~45 s) → pas de push / pull concurrent.
-4. Autre campagne → digest ignoré.
-5. Probe périodique (~180 s), connexion, bascule / match campagne : **truth d’abord** ;
-   chaque TX truth persiste `set_crc` → empreintes vivantes (`truth_snapshots`, LRU 32) pour delta ultérieur.
+1. **Truth (`0x0B`)**: `campaign_id` + `alive_count` / `tomb_count` + `max_updated_at` +
+   `set_crc` / `tomb_crc` (CRC32 of **sorted** `(kind, id, crc)` digests).
+2. Same digest → **aligned** (no inventory); Sent marked complete for that peer.
+3. Diverging digest (same campaign):
+   - **Rich** (local `alive` > remote): push catch-up; if the remote `set_crc` is a known local snapshot → **delta** only, otherwise **full**.
+   - **Poor**: local inventory (`truth_pull_inventory`) so the rich one heals the holes — **no** `sync_req(0)` (avoids resetting the rich queue).
+   - Equal sizes but CRC ≠: paced inventory (`truth_mismatch`).
+   - 60 s/peer cooldown; neighbor offer (~45 s) → no concurrent push / pull.
+4. Other campaign → digest ignored.
+5. Periodic probe (~180 s), connection, campaign switch / match: **truth first**;
+   each truth TX persists `set_crc` → living digests (`truth_snapshots`, LRU 32) for later delta.
 
-## Inventaire, offre et récupération
+## Inventory, offer and recovery
 
-1. **Inventaire (`0x04`)** : liste d’empreintes `(kind, id, crc)`. Le pair compare à son store et renvoie ce qui manque.
-2. **Offre (`0x05`)** : annonce le volume à renvoyer ; `FetchSession` affiche `reçu/annoncé` par nœud.
-3. **Statut liste (`PeerSyncBook`)** : inventaire → complet/partiel ; digest → aligné/divergence ; offre/récupération → en cours ; sinon inconnu (PC liste + fiche Android).
-4. **sync_req (`0x08`)** : « envoie tout ce qui a `updated_at` > since » (`since = 0` = tout). Émis à la connexion et pendant la récupération manuelle — **plus** au pull truth.
-   - Si **heal/catch-up déjà en file** : ignorer le nouveau sync_req (ne pas réécrire la file — starvation des derniers objets sous EU_868).
-   - Offer voisin actif (~45 s) : le pauvre **n’émet pas** de nouveau pull inventaire.
-5. **Record (`0x07`)** : vecteur de vérité daté (uuid, created/updated, flag `deleted`).
-6. Soin (`heal` / `catchUp`) : file des trous, salves limitées, re-tracking dans `pending` pour re-bénéficier des ACK/retries.
+1. **Inventory (`0x04`)**: list of `(kind, id, crc)` digests. The peer compares with its store and sends back what is missing.
+2. **Offer (`0x05`)**: announces the volume to resend; `FetchSession` displays `received/announced` per node.
+3. **List status (`PeerSyncBook`)**: inventory → complete/partial; digest → aligned/divergence; offer/recovery → in progress; otherwise unknown (PC list + Android card).
+4. **sync_req (`0x08`)**: "send everything with `updated_at` > since" (`since = 0` = all). Emitted at connection and during manual recovery — **no longer** at truth pull.
+   - If **heal/catch-up already queued**: ignore the new sync_req (do not rewrite the queue — starvation of the last objects under EU_868).
+   - Active neighbor offer (~45 s): the poor one does **not** emit a new inventory pull.
+5. **Record (`0x07`)**: dated truth vector (uuid, created/updated, `deleted` flag).
+6. Healing (`heal` / `catchUp`): queue of holes, limited salvos, re-tracking in `pending` to benefit again from ACK/retries.
 
-## Tombstones et masquage local
+## Tombstones and local hiding
 
-- Suppression collaboratrice : l’objet est marqué `deleted` et diffusé en `0x07` (tombstone), pas seulement effacé en silence.
-- Masquage local (`tactical_hidden` / `HiddenMark`) : CRC mémorisé pour ne pas réafficher une copie encore vivante ailleurs tant que le tombstone n’a pas gagné.
-- Inventaire inclut les empreintes masquées pour que le pair puisse confirmer / soigner correctement.
+- Collaborative deletion: the object is marked `deleted` and broadcast as `0x07` (tombstone), not just silently erased.
+- Local hiding (`tactical_hidden` / `HiddenMark`): CRC remembered so a still-living copy elsewhere is not redisplayed until the tombstone has won.
+- Inventory includes hidden digests so the peer can confirm / heal correctly.
 
-## LWW / horodatage
+## LWW / timestamping
 
-- `accept_revision(local_updated, incoming_updated)` : **last-write-wins**.
-- Une trame **sans** horloge (`updated_at == 0`) ne remplace **pas** une révision datée déjà connue.
-- `last_sync` (meta store) borne les `sync_req` suivants.
+- `accept_revision(local_updated, incoming_updated)`: **last-write-wins**.
+- A frame **without** a clock (`updated_at == 0`) does **not** replace an already known dated revision.
+- `last_sync` (store meta) bounds the following `sync_req`s.
 
-## Couche BLE Android (GATT)
+## Android BLE layer (GATT)
 
-Le firmware Meshtastic **ignore** les écritures sans réponse. La session impose donc :
+The Meshtastic firmware **ignores** writes without response. The session therefore enforces:
 
-| Mécanisme | Détail |
+| Mechanism | Detail |
 |---|---|
-| Write-with-response | `WRITE_TYPE_DEFAULT` sur ToRadio |
-| File d’attente | `ArrayDeque` d’ops ; une seule op GATT à la fois (`busy` / `pump`) |
-| Poll FromRadio | Lecture répétée après notify FromNum + drain périodique (~1 s) |
-| Timeout écriture | ~1,5 s sans callback → échec reporté, file débloquée |
-| Retry écriture locale | Jusqu’à 3 tentatives espacées de 80 ms si `writeCharacteristic` refuse de démarrer |
-| Heartbeat | ToRadio périodique (~15 s) pour garder la session |
-| MTU / priorité | Demande MTU 512, `CONNECTION_PRIORITY_HIGH` |
-| Config | `want_config_id` + lecture FromRadio au branchement |
+| Write-with-response | `WRITE_TYPE_DEFAULT` on ToRadio |
+| Queue | `ArrayDeque` of ops; a single GATT op at a time (`busy` / `pump`) |
+| FromRadio poll | Repeated read after FromNum notify + periodic drain (~1 s) |
+| Write timeout | ~1.5 s without callback → reported failure, queue unblocked |
+| Local write retry | Up to 3 attempts spaced 80 ms if `writeCharacteristic` refuses to start |
+| Heartbeat | Periodic ToRadio (~15 s) to keep the session |
+| MTU / priority | MTU 512 request, `CONNECTION_PRIORITY_HIGH` |
+| Config | `want_config_id` + FromRadio read on connect |
 
-## Déchiffrement canal (Android)
+## Channel decryption (Android)
 
-- Les nœuds récents peuvent livrer un DM / paquet encore chiffré par la clé canal.
-- `ChannelCrypto` : expansion PSK (default key indexée, AES-128/256), nonce Meshtastic `(packetId, from)`, AES-CTR, essai de plusieurs clés jusqu’à un `Data` protobuf valide (port connu, payload présent).
+- Recent nodes may deliver a DM / packet still encrypted with the channel key.
+- `ChannelCrypto`: PSK expansion (default key indexed, AES-128/256), Meshtastic nonce `(packetId, from)`, AES-CTR, trial of several keys until a valid `Data` protobuf (known port, payload present).
 
 ## PC USB / BLE
 
-- Interface série Meshtastic avec timeout d’ouverture, **ou** `BLEInterface` (Bleak) sur le même service GATT que Android ; worker hors UI thread.
-- UI : sélecteur Série / Bluetooth ; scan BLE filtré sur le service Meshtastic (~10 s) ; un seul transport à la fois.
-- Même machine à états tactique (`TacticalSync`, inventaire, sync_req, FetchSession) que Android : la robustesse **applicative** est partagée même si le transport diffère (USB vs BLE).
+- Meshtastic serial interface with open timeout, **or** `BLEInterface` (Bleak) on the same GATT service as Android; worker off the UI thread.
+- UI: Serial / Bluetooth selector; BLE scan filtered on the Meshtastic service (~10 s); a single transport at a time.
+- Same tactical state machine (`TacticalSync`, inventory, sync_req, FetchSession) as Android: **application** robustness is shared even if the transport differs (USB vs BLE).
 
-## File d’attente applicative
+## Application queue
 
-- **Android BLE** : queue GATT sérialisée (ci-dessus) ; `writeUrgent` pour les ACK d’affichage.
-- **TacticalSync** : queue `pending` (retries ACK), queues `heal` / `catchUp` (rattrapage inventaire, espacées par `HEAL_GAP`), déduplication d’ACK émis. Après une offre, les heals immédiats passent par `defer_heal` / `deferHeal` (pas de seconde file UI).
-- Timer PC ~5 s (`_flush_tactical_sync`) / tic Android pour inventaire dû, retries et heal.
-- **Dédup RX** : les `MeshPacket.id` déjà vus (PRIVATE_APP / texte) sont ignorés.
+- **Android BLE**: serialized GATT queue (above); `writeUrgent` for display ACKs.
+- **TacticalSync**: `pending` queue (ACK retries), `heal` / `catchUp` queues (inventory catch-up, spaced by `HEAL_GAP`), dedup of emitted ACKs. After an offer, immediate heals go through `defer_heal` / `deferHeal` (no second UI queue).
+- PC ~5 s timer (`_flush_tactical_sync`) / Android tick for due inventory, retries and heal.
+- **RX dedup**: already-seen `MeshPacket.id`s (PRIVATE_APP / text) are ignored.
 
-## Limites assumées
+## Assumed limits
 
-- Pas de garantie bout-en-bout au-delà de 3 tentatives + digest périodique + inventaire si divergence.
-- Le digest est une empreinte gossipée (pas un quorum mesh) : collision CRC32 théorique rare.
-- Collision d’`object_id` sans uuid / horloge reste un cas dégradé ; les records `0x07` réduisent ce risque.
-- Le canal LoRa reste à débit faible : les salves sont volontairement plafonnées (`INVENTORY_HEAL_LIMIT`).
+- No end-to-end guarantee beyond 3 attempts + periodic digest + inventory on divergence.
+- The digest is a gossiped fingerprint (not a mesh quorum): theoretical CRC32 collision, rare.
+- `object_id` collision without uuid / clock remains a degraded case; `0x07` records reduce this risk.
+- The LoRa channel remains low-bitrate: salvos are deliberately capped (`INVENTORY_HEAL_LIMIT`).

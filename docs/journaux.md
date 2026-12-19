@@ -1,54 +1,55 @@
-# Journaux de logs (PC + Android)
+# Log journals (PC + Android)
 
-Diagnostiquer radio, sync tactique et envoi de mensajes **sans exposer les secrets** (PSK / clés).
+Diagnosing radio, tactical sync and message sending **without exposing secrets** (PSK / keys).
 
-Après le rebrand **MeshField**, les nouveaux journaux sont `meshfield.log` et le tag Logcat
-`MeshField`. Si seul l’ancien journal existe (`meshtastic-offline.log` sur PC ou `tactique.log`
-sur Android), il est repris ; dès que le nouveau fichier existe, il devient prioritaire.
+After the **MeshField** rebrand, new journals are `meshfield.log` and the Logcat
+tag `MeshField`. If only the old journal exists (`meshtastic-offline.log` on PC or
+`tactique.log` on Android), it is taken over; as soon as the new file exists, it
+becomes authoritative.
 
 ## PC (Python)
 
-### Où
+### Where
 
-| Élément | Emplacement |
+| Item | Location |
 |---|---|
-| Fichier courant | `data/logs/meshfield.log` (sous la racine du dépôt) |
-| Rotations | `meshfield.log.1` … `.5` (≈ 1 Mo chacun) |
-| Console | stderr, niveau **WARNING** et plus (le détail reste dans le fichier) |
+| Current file | `data/logs/meshfield.log` (under the repository root) |
+| Rotations | `meshfield.log.1` … `.5` (≈ 1 MB each) |
+| Console | stderr, **WARNING** level and above (detail stays in the file) |
 
-`data/` est déjà ignoré par git.
+`data/` is already git-ignored.
 
-### Activer / niveau
+### Enable / level
 
-Les journaux démarrent **automatiquement** avec `lancer.bat` / `python -m meshfield`.
+Journals start **automatically** with `lancer.bat` / `python -m meshfield`.
 
 ```bat
 set MESHFIELD_LOG_LEVEL=DEBUG
 lancer.bat
 ```
 
-Niveaux : `DEBUG` | `INFO` (défaut) | `WARNING` | `ERROR`.
+Levels: `DEBUG` | `INFO` (default) | `WARNING` | `ERROR`.
 
-Fichier alternatif :
+Alternative file:
 
 ```bat
 set MESHFIELD_LOG_FILE=C:\Temp\mesh.log
 ```
 
-Les anciennes variables `MESHTASTIC_LOG_FILE` et `MESHTASTIC_LOG_LEVEL` restent acceptées
-lorsque les nouvelles variables `MESHFIELD_LOG_FILE` et `MESHFIELD_LOG_LEVEL` ne sont pas définies.
+The old variables `MESHTASTIC_LOG_FILE` and `MESHTASTIC_LOG_LEVEL` remain accepted
+when the new `MESHFIELD_LOG_FILE` and `MESHFIELD_LOG_LEVEL` variables are not defined.
 
-### Contenu typique
+### Typical content
 
-- Connexion / déconnexion **série** ou **BLE**, scan BLE
-- TX / RX **texto** (canal, destinataire, longueur, aperçu tronqué)
-- TX / RX **tactique** (INFO lisible) : `frame`, `kind#id`, coords point, `pts=N`, inventaire `count=`, ACK cible, `hop`, `why=retry|heal|ack_reply|…`
-- TX tactique : `mesh_id=… wantAck=1` (id paquet mesh pour corréler la livraison radio)
-- Accusés **ROUTING** wantAck : `RX routing id=… matched=… reason=… from=… | TX tactique …`
-- Même ligne en **DEBUG** plus verbeuse : auteur, note, crc, liste items inventaire
-- Sync tic (`why=retry|heal|inventory…`)
+- **Serial** or **BLE** connection / disconnection, BLE scan
+- **Text** TX / RX (channel, recipient, length, truncated preview)
+- **Tactical** TX / RX (readable INFO): `frame`, `kind#id`, point coords, `pts=N`, inventory `count=`, target ACK, `hop`, `why=retry|heal|ack_reply|…`
+- Tactical TX: `mesh_id=… wantAck=1` (mesh packet id to correlate radio delivery)
+- wantAck **ROUTING** acknowledgements: `RX routing id=… matched=… reason=… from=… | TX tactique …`
+- Same line in more verbose **DEBUG**: author, note, crc, inventory item list
+- Sync tick (`why=retry|heal|inventory…`)
 
-Exemple INFO :
+INFO example:
 
 ```text
 TX tactique object waypoint#12 @48.85000,2.35000 ch=0 hop=3 bytes=42 why=publish mesh_id=123456 wantAck=1
@@ -57,49 +58,49 @@ RX tactique object waypoint#12 @48.85000,2.35000 ch=0 peer=!a1b2c3d4 hop=2/3 byt
 TX tactique ack waypoint#12 ch=0 hop=3 bytes=8 why=ack_reply mesh_id=789 wantAck=1
 ```
 
-Si le PC reste en `why=retry` sans confirmation : regarder côté Android un
-`Drop PRIVATE_APP ch=… actif=…` (hash RF pris pour un index) ou une trame
-illisible ; côté PC un `ACK ignoré … why=crc_mismatch`.
+If the PC stays in `why=retry` without confirmation: look on the Android side for a
+`Drop PRIVATE_APP ch=… actif=…` (RF hash taken as an index) or an unreadable frame;
+on the PC side an `ACK ignoré … why=crc_mismatch`.
 
-### Ouvrir depuis l’app
+### Open from the app
 
-Menu **Outils → Journal** (PC) : aperçu des dernières lignes + **Ouvrir le dossier**.
+**Tools → Log** menu (PC): preview of the last lines + **Open folder**.
 
 ## Android
 
-### Où
+### Where
 
-| Élément | Emplacement |
+| Item | Location |
 |---|---|
-| Fichier | `/data/data/<package>/files/logs/meshfield.log` (stockage app privé) |
-| Rotations | `meshfield.log.1`, `meshfield.log.2` (≈ 512 Ko) |
+| File | `/data/data/<package>/files/logs/meshfield.log` (private app storage) |
+| Rotations | `meshfield.log.1`, `meshfield.log.2` (≈ 512 KB) |
 | Logcat | tag **`MeshField`** |
 
-### Activer / consulter
+### Enable / consult
 
-Toujours actif dès le lancement de l’app.
+Always active from app launch.
 
-- **Dans l’app** : menu **⋯ / Outils → Journal** (chemin + dernières lignes).
-- **Logcat** (USB / Android Studio) :
+- **In the app**: **⋯ / Tools → Log** menu (path + last lines).
+- **Logcat** (USB / Android Studio):
 
 ```bat
 adb logcat -s MeshField
 ```
 
-Copie du fichier (appareil rooté ou `run-as` selon build) :
+File copy (rooted device or `run-as` depending on build):
 
 ```bat
 adb shell run-as org.meshfield.app cat files/logs/meshfield.log
 ```
 
-(Le `applicationId` exact est celui du module `android/app`.)
+(The exact `applicationId` is the one of the `android/app` module.)
 
-### Contenu typique
+### Typical content
 
-- Comme le PC : TX tactique avec `mesh_id=… wantAck=1`
-- `RX routing id=… matched=… reason=NONE|GOT_NAK|… | TX tactique …` (ACK/NAK mesh wantAck)
-- Drop canal / ACK affichage app (PRIVATE_APP), distincts du routing radio
+- Like PC: tactical TX with `mesh_id=… wantAck=1`
+- `RX routing id=… matched=… reason=NONE|GOT_NAK|… | TX tactique …` (mesh wantAck ACK/NAK)
+- Channel drop / app display ACK (PRIVATE_APP), distinct from radio routing
 
 ## Secrets
 
-Les motifs `psk=…`, `password:…`, `private_key=…`, etc. sont **masqués** (`[redacted]`) dans PC et Android. Ne jamais coller une clé canal dans un ticket : joindre le fichier journal tel quel.
+Patterns like `psk=…`, `password:…`, `private_key=…`, etc. are **masked** (`[redacted]`) on PC and Android. Never paste a channel key into a ticket: attach the log file as is.

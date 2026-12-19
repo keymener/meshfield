@@ -37,7 +37,3 @@ follows pragmatic [SemVer](https://semver.org/) (see `docs/VERSIONING.md`).
 ### Removed
 
 - Mission menus, buttons, panels, summaries, and UI overlays are removed on PC and Android. Mission logic, data, and radio frames are retained for compatibility; general Campaign, Map, and Tools features remain available.
-
----
-
-Previous version history: [`docs/CHANGELOG-avant-MeshField.md`](docs/CHANGELOG-avant-MeshField.md).

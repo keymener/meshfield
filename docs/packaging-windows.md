@@ -1,54 +1,54 @@
-# Empaquetage Windows (PC Python)
+# Windows packaging (PC Python)
 
-## Produit
+## Product
 
-- Dossier one-folder PyInstaller : `dist/MeshField/`
-- Exécutable : `dist/MeshField/MeshField.exe`
-- Données utilisateur (MBTiles, logs, store) : `dist/MeshField/data/` (créé au lancement)
-- Compatibilité : si ce dossier n’existe pas mais que `dist/MeshtasticOffline/data/` existe,
-  l’ancien dossier est réutilisé pour conserver les données de l’installation précédente.
+- PyInstaller one-folder directory: `dist/MeshField/`
+- Executable: `dist/MeshField/MeshField.exe`
+- User data (MBTiles, logs, store): `dist/MeshField/data/` (created at launch)
+- Compatibility: if this folder does not exist but `dist/MeshtasticOffline/data/` exists,
+  the old folder is reused to preserve the previous installation's data.
 
-Pas de script Inno Setup dans ce dépôt : l’exe (dossier) suffit pour un sideload.
+No Inno Setup script in this repository: the exe (folder) is enough for sideload.
 
-## Prérequis machine cible
+## Target machine prerequisites
 
 - Windows 10/11 x64
-- **Runtime Microsoft Edge WebView2** (Evergreen) — déjà présent sur la plupart des
-  Windows 10/11 récents. Sinon installer le bootstrapper :
+- **Microsoft Edge WebView2 Runtime** (Evergreen) — already present on most recent
+  Windows 10/11. Otherwise install the bootstrapper:
   https://developer.microsoft.com/microsoft-edge/webview2/#download-section
 
-La carte (MapLibre) tourne dans WebView2 ; Qt WebEngine n’est **plus** emballé
-(objectif taille &lt; ~150 Mo hors tuiles dans `data/`).
+The map (MapLibre) runs in WebView2; Qt WebEngine is **no longer** packaged
+(target size < ~150 MB excluding tiles in `data/`).
 
-## Prérequis build
+## Build prerequisites
 
 ```bat
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Deps : `meshtastic`, `PySide6-Essentials`, `qtwebview2` (pas `PySide6` Addons /
+Deps: `meshtastic`, `PySide6-Essentials`, `qtwebview2` (not `PySide6` Addons /
 WebEngine).
 
 ## Build
 
-Depuis la racine du dépôt :
+From the repository root:
 
 ```bat
 packaging\build_windows.bat
 ```
 
-Le script installe `pyinstaller` dans `.venv` si besoin, puis lance le spec
+The script installs `pyinstaller` into `.venv` if needed, then runs the spec
 `packaging/meshfield.spec`.
 
 ## Notes
 
-- One-folder plutôt que one-file : binaires natifs (pythonnet / WebView2 host) et
-  assets carte voisins de l’exe.
-- Le spec **exclut** Qt WebEngine, QML, Quick3D, Designer, Pdf, etc. ; pas de
+- One-folder rather than one-file: native binaries (pythonnet / WebView2 host) and
+  map assets next to the exe.
+- The spec **excludes** Qt WebEngine, QML, Quick3D, Designer, Pdf, etc.; no
   `collect_all(PySide6)`.
-- Ne pas versionner `dist/` ni `packaging/work/` (gitignore).
-- L’exe est windowed (`console=False`) : `ensure_stdio()` fournit stdout/stderr
-  pour le scan BLE meshtastic.
-- Profil WebView2 utilisateur : `data/webview2/` à côté de l’exe (ou sous le
-  dossier data de l’app).
+- Do not version `dist/` nor `packaging/work/` (gitignore).
+- The exe is windowed (`console=False`): `ensure_stdio()` provides stdout/stderr
+  for the meshtastic BLE scan.
+- WebView2 user profile: `data/webview2/` next to the exe (or under the app
+  data folder).

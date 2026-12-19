@@ -1,154 +1,152 @@
 # MeshField
 
-**MeshField** est une application de terrain **hors-ligne** pour équipes coordonnées via des nœuds
-[Meshtastic](https://meshtastic.org) : carte offline, positions des nœuds,
-objects tactiques (points, zones, chemins) et messages, échangés entre un
-poste **PC Python** et des clients **Android** à travers le mesh LoRa.
+**MeshField** is an **offline** field application for teams coordinated via
+[Meshtastic](https://meshtastic.org) nodes: offline map, node positions,
+tactical objects (points, zones, paths) and messages, exchanged between a
+**Python PC** station and **Android** clients over the LoRa mesh.
 
-Version courante : voir `VERSION` (alignée sur `src/meshfield/__init__.py`
-et `android/app/build.gradle.kts`). Historique : `CHANGELOG.md`.
-Licence : **GPL-3.0-or-later** (voir `LICENSE`).
+Current version: see `VERSION` (aligned with `src/meshfield/__init__.py`
+and `android/app/build.gradle.kts`). History: `CHANGELOG.md`.
+License: **GPL-3.0-or-later** (see `LICENSE`).
 
 ## Architecture
 
 ```
-PC Python (PySide6)  ◄──USB série / BLE──►  Nœud Meshtastic  ◄──BLE──►  Android (Kotlin/Compose)
+PC Python (PySide6)  ◄──USB serial / BLE──►  Meshtastic node  ◄──BLE──►  Android (Kotlin/Compose)
         │                                        │  LoRa mesh          │
-        └─────────────── port privé 256 (PRIVATE_APP) ─────────────────┘
-                         trames binaires propriétaires (tactique)
-        ports standard Meshtastic (POSITION, TELEMETRY, NODEINFO) : réception
-        et affichage des nœuds sans l'application.
+        └─────────────── private port 256 (PRIVATE_APP) ─────────────────┘
+                         proprietary binary frames (tactical)
+        standard Meshtastic ports (POSITION, TELEMETRY, NODEINFO): reception
+        and display of nodes without the application.
 ```
 
-- **PC** (`src/meshfield/`) : interface PySide6, carte MapLibre dans
-  WebView2 (Edge système), lien radio USB série ou BLE via la librairie
-  `meshtastic`, store SQLite local, cache de tuiles MBTiles/PMTiles.
-- **Android** (`android/`) : client Kotlin/Compose (minSdk 24 / Android 7.0+),
-  lien BLE GATT vers un nœud, carte MapLibre Native, mêmes trames tactiques.
-- **Protocole partagé** : port privé **256**, little-endian, formats documentés
-  dans `docs/PROTOCOL.md` ; codecs isolés dans `tactical.py` (PC),
-  `TacticalCodec.kt` (Android). Pacing d'émission tactique : ~1 paquet / 5 s,
-  jamais de rafale (voir `.cursor/rules/tactical-tx-pacing.mdc`).
-- **100 % hors-ligne** : aucune tuile ni donnée n'est requise en ligne au
-  fonctionnement ; les fonds de carte sont des fichiers locaux (MBTiles /
-  PMTiles) dans `data/`.
+- **PC** (`src/meshfield/`): PySide6 interface, MapLibre map in
+  WebView2 (system Edge), radio link USB serial or BLE via the
+  `meshtastic` library, local SQLite store, MBTiles/PMTiles tile cache.
+- **Android** (`android/`): Kotlin/Compose client (minSdk 24 / Android 7.0+),
+  BLE GATT link to a node, MapLibre Native map, same tactical frames.
+- **Shared protocol**: private port **256**, little-endian, formats documented
+  in `docs/PROTOCOL.md`; codecs isolated in `tactical.py` (PC),
+  `TacticalCodec.kt` (Android). Tactical TX pacing: ~1 packet / 5 s,
+  never a burst (see `.cursor/rules/tactical-tx-pacing.mdc`).
+- **100% offline**: no tile or data is required online at runtime; basemaps
+  are local files (MBTiles / PMTiles) in `data/`.
 
-## Prérequis
+## Prerequisites
 
 ### PC (Python)
 
-- Windows 10/11 x64 (plateforme de développement et de packaging).
-- **Python 3.12** (version testée ; 3.10+ probable mais non validée).
-- **Microsoft Edge WebView2 Runtime (Evergreen)** pour la carte — présent sur
-  la plupart des Windows 10/11 récents ; sinon :
+- Windows 10/11 x64 (development and packaging platform).
+- **Python 3.12** (tested version; 3.10+ likely but not validated).
+- **Microsoft Edge WebView2 Runtime (Evergreen)** for the map — present on
+  most recent Windows 10/11; otherwise:
   <https://developer.microsoft.com/microsoft-edge/webview2/#download-section>
-- Un nœud Meshtastic joignable en **USB série** ou en **BLE**.
+- A Meshtastic node reachable via **USB serial** or **BLE**.
 
 ### Android
 
 - Android **7.0+** (minSdk 24), Bluetooth LE.
-- Pour builder : Android SDK (compileSdk 37) + `android/local.properties`
-  avec `sdk.dir=...` (fichier local, **non commité**).
+- To build: Android SDK (compileSdk 37) + `android/local.properties`
+  with `sdk.dir=...` (local file, **not committed**).
 
-## Installation et lancement (PC)
+## Installation and launch (PC)
 
 ```bat
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-lancer.bat          REM ou : .venv\Scripts\python.exe lancer.py
+lancer.bat          REM or: .venv\Scripts\python.exe lancer.py
 ```
 
-Configuration opérateur (optionnelle) : copier `settings.example.json` vers
-`data/settings.json` (thème, timeout ACK, ordres rapides, seuils batterie /
-silence, fond de carte désaturé). Le dossier `data/` (store SQLite, tuiles,
-logs) est créé au premier lancement et n'est **pas** commité.
+Operator configuration (optional): copy `settings.example.json` to
+`data/settings.json` (theme, ACK timeout, quick orders, battery /
+silence thresholds, desaturated basemap). The `data/` folder (SQLite store,
+tiles, logs) is created on first launch and is **not** committed.
 
-Tests PC :
+PC tests:
 
 ```bat
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest tests/
 ```
 
-## Build Android
+## Android build
 
 ```bat
 cd android
-REM créer local.properties avec sdk.dir=C\:\...\Android\Sdk
+REM create local.properties with sdk.dir=C\:\...\Android\Sdk
 gradlew.bat assembleDebug
 ```
 
-L'APK est produit sous `android/app/build/outputs/apk/debug/` (non commité).
+The APK is produced under `android/app/build/outputs/apk/debug/` (not committed).
 
-## Carte offline
+## Offline map
 
-- Fonds raster : fichiers **MBTiles** ou **PMTiles** locaux, importés dans
-  l'application (dossier `data/`) ; cache LRU à volume borné.
-- Sources ouvertes uniquement (IGN Géoplateforme Licence Ouverte 2.0,
-  OpenFreeMap/Protomaps/OSM) ; toute requête HTTP de tuiles porte un
-  User-Agent applicatif explicite et n'interroge jamais
-  `tile.openstreetmap.org` en massif.
-- Préchargement borné de la zone visible (plafond de tuiles configurable).
+- Raster basemaps: local **MBTiles** or **PMTiles** files, imported into
+  the application (`data/` folder); bounded-volume LRU cache.
+- Open sources only (IGN Géoplateforme Licence Ouverte 2.0,
+  OpenFreeMap/Protomaps/OSM); any tile HTTP request carries an explicit
+  application User-Agent and never mass-queries
+  `tile.openstreetmap.org`.
+- Bounded preloading of the visible area (configurable tile ceiling).
 
-## Limites connues
+## Known limitations
 
-- **Portée** limitée par le lien radio (BLE ~10 m, LoRa selon terrain) ;
-  les pertes de paquets sont gérées par retries (3 tentatives max, 20 s
-  d'espacement) et ACK anti-rafale — un objet non confirmé reste local.
-- **Quota radio** (duty cycle régional, ex. EU_868) : les émissions
-  tactiques peuvent être **différées** ; l'interface et le journal
-  l'indiquent.
-- **Chiffrement** : celui du canal Meshtastic (PSK configurée sur le nœud) ;
-  l'application ne chiffre pas elle-même les trames du port 256.
-- **Cartes** : les tuiles doivent être préchargées à l'avance ; hors cache,
-  un placeholder est affiché.
-- **GPS Android** : si le nœud n'a pas de fix, repli sur le GPS du téléphone ;
-  aucune position n'est inventée.
-- `docs/fonctionnalites.md` est un inventaire historique (rédaction 1.5.0) :
-  se fier au code et à `CHANGELOG.md` pour l'état courant.
+- **Range** limited by the radio link (BLE ~10 m, LoRa depending on terrain);
+  packet loss is handled by retries (3 attempts max, 20 s spacing) and
+  anti-burst ACK — an unconfirmed object stays local.
+- **Radio quota** (regional duty cycle, e.g. EU_868): tactical transmissions
+  may be **deferred**; the interface and the journal indicate it.
+- **Encryption**: that of the Meshtastic channel (PSK configured on the node);
+  the application does not encrypt port 256 frames itself.
+- **Maps**: tiles must be preloaded in advance; outside the cache, a
+  placeholder is displayed.
+- **Android GPS**: if the node has no fix, fall back to the phone's GPS;
+  no position is ever invented.
+- `docs/fonctionnalites.md` is a historical inventory (1.5.0 drafting):
+  rely on the code and `CHANGELOG.md` for the current state.
 
-## Pourquoi pas ATAK ?
+## Why not ATAK?
 
 [ATAK](https://github.com/deptofdefense/AndroidTacticalAssaultKit-CIV)
-(Android Team Awareness Kit) est une excellente application — gratuite, open
-source (Apache 2.0), très complète, avec un écosystème mature. Ce projet ne
-cherche pas à la remplacer sur son terrain : il vise un créneau différent.
-Voici les différences concrètes qui ont motivé son existence.
+(Android Team Awareness Kit) is an excellent application — free, open
+source (Apache 2.0), very complete, with a mature ecosystem. This project
+does not seek to replace it on its own turf: it targets a different niche.
+Here are the concrete differences that motivated its existence.
 
-| | **ATAK** | **Ce projet** |
+| | **ATAK** | **This project** |
 |---|---|---|
-| **Synchro multi-postes** | nécessite un **TAK Server** (hub central, certificats, enrôlement) ; sans serveur, le partage se limite au multicast local — pas de vraie synchro entre postes | **pair-à-pair native sur le mesh LoRa** : inventaires, ACK applicatifs et digest anti-entropie sur le port 256, **zéro infrastructure** |
-| **Intégration Meshtastic** | un plugin officiel existe (`meshtastic/ATAK-Plugin`) mais il transporte du **CoT XML** — verbeux, il lui faut de la compression (zstd + dictionnaires) pour tenir dans ~233 octets LoRa. Surtout, il faut paramétrer **l'app Meshtastic compagnon** (serveur ATAK) et la laisser tourner **en arrière-plan, en plus d'ATAK**, sur chaque poste | **protocole Meshtastic natif, une seule app** : lien **direct** BLE/USB vers le nœud (GATT côté Android, `meshtastic` côté PC) — pas d'app compagnon à paramétrer ni à laisser tourner ; trames binaires compactes (≤ 233 o) documentées dans `docs/PROTOCOL.md`, pacing anti-rafale et quota duty-cycle gérés dès la conception |
-| **Prise en main terrain** | adopter l'écosystème TAK dès qu'on veut du multi-utilisateur : serveur, certificats, enrôlement, paradigme CoT (« Cursor on Target ») | pas de compte, pas de certificat, pas de serveur : on branche le nœud, on crée une campagne, ça synchronise |
-| **Emprise** | plateforme C2 complète : ensemble de fonctions très large, plugins, permissions étendues | application minimale : positions, points / zones / chemins, messages, carte 100 % locale |
-| **Gouvernance** | écosystème piloté par le DoD (TAK CSB) ; certaines ressources et plugins réservés aux adresses .gov/.mil | GPL-3.0, protocole documenté et modifiable par tous |
+| **Multi-station sync** | requires a **TAK Server** (central hub, certificates, enrollment); without a server, sharing is limited to local multicast — no real sync between stations | **native peer-to-peer over the LoRa mesh**: inventories, application ACKs and anti-entropy digest on port 256, **zero infrastructure** |
+| **Meshtastic integration** | an official plugin exists (`meshtastic/ATAK-Plugin`) but it carries **CoT XML** — verbose, it needs compression (zstd + dictionaries) to fit in ~233 LoRa bytes. Above all, the **companion Meshtastic app** must be configured (ATAK server) and left running **in the background, in addition to ATAK**, on each station | **native Meshtastic protocol, a single app**: **direct** BLE/USB link to the node (GATT on Android, `meshtastic` on PC) — no companion app to configure or keep running; compact binary frames (≤ 233 B) documented in `docs/PROTOCOL.md`, anti-burst pacing and duty-cycle quota handled by design |
+| **Field onboarding** | adopting the TAK ecosystem as soon as multi-user is needed: server, certificates, enrollment, CoT (« Cursor on Target ») paradigm | no account, no certificate, no server: plug in the node, create a campaign, it synchronizes |
+| **Footprint** | full C2 platform: very broad feature set, plugins, extended permissions | minimal application: positions, points / zones / paths, messages, 100% local map |
+| **Governance** | ecosystem driven by the DoD (TAK CSB); some resources and plugins reserved for .gov/.mil addresses | GPL-3.0, protocol documented and modifiable by everyone |
 
-**Quand préférer ATAK** : si vous avez besoin de l'interopérabilité avec
-l'écosystème TAK (WinTAK, iTAK, TAK Server), d'un serveur central de
-commandement, ou de la richesse fonctionnelle d'ATAK — qui gère aussi les
-cartes MBTiles hors-ligne et possède un plugin Meshtastic officiel. Ce projet
-est fait pour les petites équipes **100 % déconnectées** qui veulent une
-synchro tactique native sur Meshtastic, sans serveur ni infrastructure.
+**When to prefer ATAK**: if you need interoperability with the TAK ecosystem
+(WinTAK, iTAK, TAK Server), a central command server, or ATAK's functional
+richness — which also handles offline MBTiles maps and has an official
+Meshtastic plugin. This project is built for small **100% disconnected**
+teams that want native tactical sync over Meshtastic, with no server or
+infrastructure.
 
-**Concrètement, au quotidien** : avec ATAK + Meshtastic, il faut configurer
-l'app Meshtastic (paramètres serveur ATAK) et laisser **deux applications
-tourner** (Meshtastic en arrière-plan + ATAK). Ici, **on lance l'app et c'est
-tout** : elle se connecte seule au nœud, en BLE ou en USB.
+**Concretely, day to day**: with ATAK + Meshtastic, you must configure the
+Meshtastic app (ATAK server settings) and leave **two applications running**
+(Meshtastic in the background + ATAK). Here, **you launch the app and that's
+it**: it connects to the node by itself, over BLE or USB.
 
-## Structure du dépôt
+## Repository structure
 
 ```
-(src) meshfield/   application PC Python
-  main.py                   fenêtre principale (UI)
-  radio.py                  lien série/BLE, réception/émission mesh
-  tactical.py               codec trames port 256 (PC)
-  store.py                  store SQLite local
-  tiles.py, pmtiles_local.py  cache tuiles MBTiles/PMTiles
-  map_webview.py, assets/   carte MapLibre dans WebView2
-android/                    client Android (Kotlin/Compose)
-  app/src/main/java/.../app/        RadioClient, TacticalCodec, carte, UI
-tests/                      tests PC (pytest)
-docs/                       versioning, robustesse radio, packaging, journaux
-packaging/                  build Windows PyInstaller (one-folder)
-settings.example.json       exemple de configuration opérateur
+(src) meshfield/   Python PC application
+  main.py                   main window (UI)
+  radio.py                  serial/BLE link, mesh reception/transmission
+  tactical.py               port 256 frame codec (PC)
+  store.py                  local SQLite store
+  tiles.py, pmtiles_local.py  MBTiles/PMTiles tile cache
+  map_webview.py, assets/   MapLibre map in WebView2
+android/                    Android client (Kotlin/Compose)
+  app/src/main/java/.../app/        RadioClient, TacticalCodec, map, UI
+tests/                      PC tests (pytest)
+docs/                       versioning, radio robustness, packaging, journals
+packaging/                  Windows PyInstaller build (one-folder)
+settings.example.json       operator configuration example
 ```

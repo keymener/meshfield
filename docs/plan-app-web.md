@@ -1,183 +1,183 @@
-# Plan — Application web MeshField (miroir de l'app Python)
+# Plan — MeshField web application (mirror of the Python app)
 
-Objectif : une app web autonome qui reprend les fonctionnalités de l'app Python
-(`src/meshfield`, PySide6) **sans toucher à une seule ligne de l'app Python**.
-Tout le code web vit dans un nouveau dossier `web/` ; `src/`, `lancer.py`, `tests/`,
-`android/` restent intacts. La parité protocole est garantie par des vecteurs de test
-exports depuis le code Python (lecture seule).
+Goal: a standalone web app that replicates the Python app's features
+(`src/meshfield`, PySide6) **without touching a single line of the Python app**.
+All web code lives in a new `web/` folder; `src/`, `lancer.py`, `tests/`,
+`android/` remain intact. Protocol parity is guaranteed by test vectors
+exported from the Python code (read-only).
 
-Références : `docs/fonctionnalites.md` (inventaire), `.cursor/rules/workflow-terrain.mdc`
-(séparation UI/radio/carte, hors-ligne, SOLID pragmatique, i18n, tuiles ouvertes).
+References: `docs/fonctionnalites.md` (inventory), `.cursor/rules/workflow-terrain.mdc`
+(UI/radio/map separation, offline, pragmatic SOLID, i18n, open tiles).
 
 ---
 
-## 1. Architecture cible
+## 1. Target architecture
 
 ```
 web/
 ├── index.html                  # PWA (manifest + service worker)
-├── vite.config.ts              # build, vite-plugin-pwa, mode offline-first
-├── package.json                # TypeScript strict, Svelte 5, MapLibre GL, Dexie, Vitest
+├── vite.config.ts              # build, vite-plugin-pwa, offline-first mode
+├── package.json                # strict TypeScript, Svelte 5, MapLibre GL, Dexie, Vitest
 ├── src/
-│   ├── main.ts                 # amorçage, enregistre le SW, monte l'UI
-│   ├── app/                    # coquille UI : layout, routeur léger, états de connexion
-│   ├── ui/                     # composants Svelte (liste nœuds, messages, mission, campagne…)
-│   ├── map/                    # MapLibre : couches nœuds/objets/trace, fournisseurs de tuiles
-│   ├── radio/                  # worker : paquets mesh (protobuf), ACK, quota radio, pacing TX
-│   ├── codec/                  # port 256 : trames binaires tactiques (0x01–0x0B), registre de codecs
-│   ├── sync/                   # moteur de sync mesh (TacticalSync, FetchSession, digest 0x0B…)
-│   ├── mission/                # logique Mission (port de mission.py, pure, testable)
-│   ├── store/                  # IndexedDB (Dexie) : schéma miroir de messages.sqlite + OPFS pour tuiles
-│   ├── transport/              # RadioTransport : WebSerialTransport, WebBluetoothTransport
-│   ├── ports/                  # interfaces étroites (miroir de ports.py : TelemetryPort, AckPort, TilePort…)
-│   ├── i18n/                   # clés hiérarchiques FR par défaut (comme Python)
-│   └── worker/                 # Web Worker : tout le binaire/réseau hors du thread UI
-├── tests/                      # Vitest (logique pure) + Playwright (fumée UI)
-└── tools/export_vectors.py     # exporte des vecteurs encode/decode depuis tactical.py (lecture seule)
+│   ├── main.ts                 # bootstrap, registers the SW, mounts the UI
+│   ├── app/                    # UI shell: layout, light router, connection states
+│   ├── ui/                     # Svelte components (node list, messages, mission, campaign…)
+│   ├── map/                    # MapLibre: node/object/trace layers, tile providers
+│   ├── radio/                  # worker: mesh packets (protobuf), ACK, radio quota, TX pacing
+│   ├── codec/                  # port 256: tactical binary frames (0x01–0x0B), codec registry
+│   ├── sync/                   # mesh sync engine (TacticalSync, FetchSession, digest 0x0B…)
+│   ├── mission/                # Mission logic (port of mission.py, pure, testable)
+│   ├── store/                  # IndexedDB (Dexie): mirror schema of messages.sqlite + OPFS for tiles
+│   ├── transport/              # RadioTransport: WebSerialTransport, WebBluetoothTransport
+│   ├── ports/                  # narrow interfaces (mirror of ports.py: TelemetryPort, AckPort, TilePort…)
+│   ├── i18n/                   # hierarchical keys FR by default (like Python)
+│   └── worker/                 # Web Worker: all binary/network off the UI thread
+├── tests/                      # Vitest (pure logic) + Playwright (UI smoke)
+└── tools/export_vectors.py     # exports encode/decode vectors from tactical.py (read-only)
 ```
 
-Flux de données unidirectionnel :
+Unidirectional data flow:
 
 ```
-Radio (USB/BLE) → RadioTransport → Worker (décode protobuf + codec 256 + sync)
-                → ports MessageChannel → store IndexedDB + stores réactifs UI → composants Svelte / MapLibre
+Radio (USB/BLE) → RadioTransport → Worker (protobuf decode + 256 codec + sync)
+                → ports MessageChannel → IndexedDB store + reactive UI stores → Svelte components / MapLibre
 ```
 
-Règle d'or (héritée des règles du dépôt) : **rien de lourd sur le thread UI** —
-décodage binaire, tuiles, scan BLE, reconnexion tournent dans le Worker / des workers dédiés.
+Golden rule (inherited from the repository rules): **nothing heavy on the UI thread** —
+binary decoding, tiles, BLE scan, reconnection run in the Worker / dedicated workers.
 
-## 2. Stack retenue (affichage dynamique + robustesse)
+## 2. Chosen stack (dynamic display + robustness)
 
-| Besoin | Choix | Pourquoi |
+| Need | Choice | Why |
 |---|---|---|
-| Framework UI | **Svelte 5** (runes) + Vite | réactivité fine-grained, perfs, bundle léger, PWA trivial |
-| Carte | **MapLibre GL JS** (BSD) | rendu WebGL vectoriel/raster, 100 % hors-ligne, conforme aux règles (pas Esri/Google/Mapbox) |
-| Tuiles hors-ligne | **PMTiles** (natif MapLibre) + **MBTiles** lu depuis OPFS/IndexedDB via Service Worker | mêmes sources ouvertes que le PC (IGN, OpenFreeMap, OSM) + import des `*.mbtiles` existants dans `data/` |
-| Radio | **Web Serial API** (USB) + **Web Bluetooth** (BLE) | natif Chromium/Edge, aucune installation ; fallback possible plus tard via pont local optionnel (hors périmètre v1) |
-| Protocole mesh | protobuf `FromRadio`/`ToRadio`/`MeshPacket` généré en TS (définitions Meshtastic vendored) | même format binaire que le firmware |
-| Stockage | **IndexedDB (Dexie.js)** pour messages/objets/campagnes + **OPFS** pour fichiers tuiles | persistance disque, limite de volume gérée, vidage contrôlé |
-| PWA | **vite-plugin-pwa** + Service Worker | app installable, fonctionne 100 % hors-ligne, cache disque des tuiles |
-| États | stores réactifs Svelte + couche `AppController` (interface) | UI dépend d'abstractions, testable sans écran |
-| Tests | **Vitest** (codec, sync, mission, idempotence) + **Playwright** (fumée) | logique testée sans radio ni écran |
+| UI framework | **Svelte 5** (runes) + Vite | fine-grained reactivity, perfs, light bundle, trivial PWA |
+| Map | **MapLibre GL JS** (BSD) | vector/raster WebGL rendering, 100 % offline, compliant with rules (no Esri/Google/Mapbox) |
+| Offline tiles | **PMTiles** (native MapLibre) + **MBTiles** read from OPFS/IndexedDB via Service Worker | same open sources as PC (IGN, OpenFreeMap, OSM) + import of existing `*.mbtiles` from `data/` |
+| Radio | **Web Serial API** (USB) + **Web Bluetooth** (BLE) | native Chromium/Edge, no installation; possible later fallback via optional local bridge (out of v1 scope) |
+| Mesh protocol | `FromRadio`/`ToRadio`/`MeshPacket` protobuf generated in TS (vendored Meshtastic definitions) | same binary format as the firmware |
+| Storage | **IndexedDB (Dexie.js)** for messages/objects/campaigns + **OPFS** for tile files | disk persistence, managed volume limit, controlled wiping |
+| PWA | **vite-plugin-pwa** + Service Worker | installable app, works 100 % offline, disk cache of tiles |
+| States | reactive Svelte stores + `AppController` layer (interface) | UI depends on abstractions, testable without a screen |
+| Tests | **Vitest** (codec, sync, mission, idempotence) + **Playwright** (smoke) | logic tested without radio or screen |
 
-Navigateurs cibles : Chrome/Edge ≥ 110 (Web Serial + Web Bluetooth + OPFS). Page de garde
-expliquant le navigateur requis sinon.
+Target browsers: Chrome/Edge ≥ 110 (Web Serial + Web Bluetooth + OPFS). Guard page
+explaining the required browser otherwise.
 
-## 3. SOLID appliqué (mapping avec `.cursor/rules` « SOLID pragmatique »)
+## 3. Applied SOLID (mapping with `.cursor/rules` "pragmatic SOLID")
 
-- **S — un rôle par module** : `codec/` (binaire 256), `transport/` (USB/BLE), `radio/`
-  (paquets mesh, ACK, quota), `sync/` (état de sync), `store/` (disque), `map/`, `ui/`.
-  Aucun module ne fait deux métiers.
-- **O — extension par classes/registre, pas par `if`** : chaque trame 256 est un codec
-  enregistré dans une map `code → TacticalCodec` (miroir de `tactical.py`) ; chaque
-  transport implémente `RadioTransport` ; chaque source de tuiles implémente `TileSource` ;
-  chaque couche carte implémente `MapLayer`.
-- **L — contrats identiques partout** : transport réel, transport fictif de test et store
-  réel/fictif respectent les mêmes contrats d'erreur (« trame invalide → jetée, jamais de crash »,
-  coupures, timeouts).
-- **I — interfaces courtes** dans `ports/` (miroir de `ports.py`) : `TelemetryPort`,
+- **S — one role per module**: `codec/` (256 binary), `transport/` (USB/BLE), `radio/`
+  (mesh packets, ACK, quota), `sync/` (sync state), `store/` (disk), `map/`, `ui/`.
+  No module does two jobs.
+- **O — extension by classes/registry, not by `if`**: each 256 frame is a codec
+  registered in a `code → TacticalCodec` map (mirror of `tactical.py`); each
+  transport implements `RadioTransport`; each tile source implements `TileSource`;
+  each map layer implements `MapLayer`.
+- **L — identical contracts everywhere**: real transport, fake test transport and
+  real/fake store respect the same error contracts ("invalid frame → thrown, never a crash",
+  disconnections, timeouts).
+- **I — short interfaces** in `ports/` (mirror of `ports.py`): `TelemetryPort`,
   `AckPort`, `TilePort`, `MessageStore`, `TacticalCodec`, `SyncEngine`…
-- **D — dépendance aux abstractions** : `codec/`, `sync/`, `mission/` ne connaissent ni le
-  DOM ni la radio concrète → testés en pur TS avec `vitest`, rejouables sans matériel.
+- **D — dependency on abstractions**: `codec/`, `sync/`, `mission/` know neither the
+  DOM nor the concrete radio → tested in pure TS with `vitest`, replayable without hardware.
 
-## 4. Parité fonctionnelle (depuis `docs/fonctionnalites.md`)
+## 4. Functional parity (from `docs/fonctionnalites.md`)
 
-1. **Carte offline** : fonds plan/satellite/relief, bascule, import MBTiles/PMTiles,
-   préchargement borné de la zone visible (plafond de tuiles), tuile manquante → fond noir + grille.
-2. **Nœuds** : pastilles carte, liste avec Sync/batterie/SNR/dernier contact, filtre par canal,
-   nœuds « cochés », fiche nœud (hub : suivi, trace, DM, rally, centrer).
-3. **Messages** : canaux + DM, historique persisté, statuts (envoyé/confirmé/échec).
-4. **Objets tactiques** (port 256) : point `0x01`, zone `0x02`, chemin `0x06`, record daté
-   `0x07` (uuid, created/updated, tombstone) ; création/édition/publication/masquage local.
-5. **Sync mesh** : ACK `0x03`, inventaire `0x04`, offre `0x05`, sync_req `0x08`, campagne `0x09`,
-   statut nœud `0x0A`, digest `0x0B` ; `sync_req(last_sync)` à la connexion, digest périodique,
-   fetch (Complet/Partiel), pastilles sync par nœud et par canal.
-6. **Pacing TX** : ~1 paquet mesh / 5 s, vivants avant tombstones, jamais de rafale
-   (règle `tactical-tx-pacing`), quota radio selon région/modem du nœud local.
-7. **Campagnes** : une active, isolement des objets/sync/TX par campagne, changer/effacer (confirmé).
-8. **Mission** : suivi + cadre auto (marge ~12 %, plancher ~90 m, throttle 1,5 s), trace
-   historisée + effacer + → chemin, alertes proximité/zone, multi-breadcrumbs, rally + ETA,
-   replay, bandeau distance/âge, verrou anti-touche, plein écran, thème nuit.
-9. **Radio** : sélecteur Série / Bluetooth, scan BLE ~10 s, un transport à la fois, états explicites
-   (connexion en cours / connecté / hors-ligne / erreur récupérable).
-10. **i18n** : FR complet par défaut, clés hiérarchiques, aucun texte en dur.
-11. **Journaux** : log app dans l'UI (Outils → Journal), jamais de PSK.
+1. **Offline map**: plan/satellite/relief basemaps, toggle, MBTiles/PMTiles import,
+   bounded preloading of the visible area (tile ceiling), missing tile → black background + grid.
+2. **Nodes**: map badges, list with Sync/battery/SNR/last contact, channel filter,
+   "checked" nodes, node card (hub: follow, trace, DM, rally, center).
+3. **Messages**: channels + DM, persisted history, statuses (sent/confirmed/failed).
+4. **Tactical objects** (port 256): point `0x01`, zone `0x02`, path `0x06`, dated record
+   `0x07` (uuid, created/updated, tombstone); create/edit/publish/local hiding.
+5. **Mesh sync**: ACK `0x03`, inventory `0x04`, offer `0x05`, sync_req `0x08`, campaign `0x09`,
+   node status `0x0A`, digest `0x0B`; `sync_req(last_sync)` at connection, periodic digest,
+   fetch (Complete/Partial), per-node and per-channel sync badges.
+6. **TX pacing**: ~1 mesh packet / 5 s, living before tombstones, never a burst
+   (`tactical-tx-pacing` rule), radio quota according to the local node's region/modem.
+7. **Campaigns**: one active, object/sync/TX isolation per campaign, switch/clear (confirmed).
+8. **Mission**: follow + auto frame (~12 % margin, ~90 m floor, 1.5 s throttle), historized
+   trace + clear + → path, proximity/zone alerts, multi-breadcrumbs, rally + ETA,
+   replay, distance/age banner, anti-touch lock, full screen, night theme.
+9. **Radio**: Serial / Bluetooth selector, ~10 s BLE scan, one transport at a time, explicit states
+   (connecting / connected / offline / recoverable error).
+10. **i18n**: complete FR by default, hierarchical keys, no hardcoded text.
+11. **Logs**: app log in the UI (Tools → Log), never any PSK.
 
-## 5. UI / design (carte blanche, contrainte : fonds noir pur `#000000`)
+## 5. UI / design (blank check, constraint: pure black backgrounds `#000000`)
 
-- **Fond partout = noir pur** (`#000000`) : page, panneaux, modales, carte (style MapLibre
-  custom « black base »), pas de noir verdâtre ni de gris bleuté en fond.
-- **Accents sobres et contrastés** : ambre `#FFB000` (actions primaires/alertes) + cyan `#22D3EE`
-  (sélection/sync OK) sur noir ; texte `#F5F5F5` / secondaire `#9CA3AF` ; succès vert, erreur rouge.
-- **Typographie** : Inter (UI) + JetBrains Mono (données : coordonnées, IDs, logs) ; tailles généreuses,
-  cibles tactiles ≥ 44 px (usage terrain ganté).
-- **Icônes** : Lucide. **Design system** en CSS custom properties (`--bg: #000`, `--panel`,
-  `--accent`…) + composants Svelte réutilisables (barre Mission, bandeau état, fiches).
-- **Carte** : MapLibre style sombre à base noire, couches tactiques très visibles (halo doux),
-  pastilles nœuds avec badge sync, objets avec icône + note.
-- **Confort visuel** : `prefers-reduced-motion` respecté, contrastes WCAG AA, surbrillance douce
-  (jamais de flash agressif ; alertes = bandeau + pulsation lente), thèmes « jour » = noir pur aussi
-  (un seul thème sombre, plus un mode « nuit » carte renforcé pour la Mission).
-- **Layout** : map-first — carte plein cadre, panneaux latéraux repliables (translucides sur noir),
-  bandeau messages basculable, barre Mission compacte toujours visible.
+- **Background everywhere = pure black** (`#000000`): page, panels, modals, map (custom
+  MapLibre "black base" style), no greenish black or bluish grey background.
+- **Sobers and contrasted accents**: amber `#FFB000` (primary actions/alerts) + cyan `#22D3EE`
+  (selection/sync OK) on black; text `#F5F5F5` / secondary `#9CA3AF`; success green, error red.
+- **Typography**: Inter (UI) + JetBrains Mono (data: coordinates, IDs, logs); generous sizes,
+  touch targets ≥ 44 px (gloved field use).
+- **Icons**: Lucide. **Design system** in CSS custom properties (`--bg: #000`, `--panel`,
+  `--accent`…) + reusable Svelte components (Mission bar, status banner, cards).
+- **Map**: dark MapLibre style with black base, highly visible tactical layers (soft halo),
+  node badges with sync badge, objects with icon + note.
+- **Visual comfort**: `prefers-reduced-motion` respected, WCAG AA contrasts, soft highlighting
+  (never an aggressive flash; alerts = banner + slow pulse), "day" themes = pure black too
+  (a single dark theme, plus a reinforced map "night" mode for Mission).
+- **Layout**: map-first — full-frame map, collapsible side panels (translucent on black),
+  toggleable message banner, compact Mission bar always visible.
 
-## 6. Phases de réalisation
+## 6. Implementation phases
 
-| Phase | Livrable | Vérification |
+| Phase | Deliverable | Verification |
 |---|---|---|
-| 0 | Scaffold `web/` (Vite + TS strict + Svelte 5 + PWA + Vitest + lint) | `npm run build`, `npm test` passent |
-| 1 | Cœur pur : protobuf mesh + codec 256 + vecteurs exportés de `tactical.py` | tests de vecteurs 100 % conformes |
-| 2 | Store IndexedDB (schéma miroir SQLite) + OPFS tuiles | tests migration + persistance |
-| 3 | Transports WebSerial/WebBluetooth + worker radio (pacing, quota, ACK) | test avec transport fictif + bench |
-| 4 | Moteur de sync (digest, inventaire, offre, fetch, campagnes) | scénarios rejoués depuis logs Python |
-| 5 | Carte MapLibre + tuiles PMTiles/MBTiles + couches + Mission (logique pure d'abord) | tests mission + rendu Playwright |
-| 6 | UI complète : liste nœuds, messages, objets, campagnes, fiche nœud, aide, i18n FR | checklist parité `fonctionnalites.md` |
-| 7 | PWA hors-ligne, import tuiles, journaux, réglages, page de garde navigateur | test offline (réseau coupé) |
-| 8 | Validation croisée | `pytest` (Python, inchangé) toujours vert + vecteurs + fumée Playwright |
+| 0 | `web/` scaffold (Vite + strict TS + Svelte 5 + PWA + Vitest + lint) | `npm run build`, `npm test` pass |
+| 1 | Pure core: mesh protobuf + 256 codec + vectors exported from `tactical.py` | 100 % compliant vector tests |
+| 2 | IndexedDB store (SQLite mirror schema) + OPFS tiles | migration + persistence tests |
+| 3 | WebSerial/WebBluetooth transports + radio worker (pacing, quota, ACK) | fake transport test + bench |
+| 4 | Sync engine (digest, inventory, offer, fetch, campaigns) | scenarios replayed from Python logs |
+| 5 | MapLibre map + PMTiles/MBTiles tiles + layers + Mission (pure logic first) | mission tests + Playwright rendering |
+| 6 | Complete UI: node list, messages, objects, campaigns, node card, help, i18n FR | `fonctionnalites.md` parity checklist |
+| 7 | Offline PWA, tile import, logs, settings, browser guard page | offline test (network cut) |
+| 8 | Cross-validation | `pytest` (Python, unchanged) still green + vectors + Playwright smoke |
 
-## 7. Garanties « sans casser l'app Python »
+## 7. "Without breaking the Python app" guarantees
 
-- Aucun fichier existant modifié : tout est sous `web/` + ce plan sous `docs/`.
-- `tools/export_vectors.py` **importe** `src/meshfield` en lecture seule pour
-  générer `web/tests/vectors/*.json` : si le codec Python change, les vecteurs régénérés
-  rendent la dérive visible immédiatement (test de parité dans `web/`).
-- Les contrats partagés (codes de trames, champs) restent documentés des deux côtés ;
-  la source de vérité web est le code Python, jamais l'inverse.
-- Vérification finale : `python -m pytest tests/` (inchangé) doit rester vert après tout le chantier.
-- Versioning (règle SemVer) : bump `VERSION`/`CHANGELOG.md` à la **première livraison de code**
-  web (mineur : nouvelle surface), pas pour ce plan.
+- No existing file modified: everything is under `web/` + this plan under `docs/`.
+- `tools/export_vectors.py` **imports** `src/meshfield` read-only to
+  generate `web/tests/vectors/*.json`: if the Python codec changes, the regenerated
+  vectors make the drift immediately visible (parity test in `web/`).
+- Shared contracts (frame codes, fields) stay documented on both sides;
+  the web source of truth is the Python code, never the reverse.
+- Final verification: `python -m pytest tests/` (unchanged) must stay green after the whole project.
+- Versioning (SemVer rule): bump `VERSION`/`CHANGELOG.md` at the **first web code delivery**
+  (minor: new surface), not for this plan.
 
-## 8. État de réalisation (web/ livré)
+## 8. Implementation status (web/ delivered)
 
-| Phase | Statut | Vérification |
+| Phase | Status | Verification |
 |---|---|---|
-| 0 Scaffold | ✅ Vite + TS strict + Svelte 5 + PWA + Vitest | `npm run build`, `svelte-check` 0 erreur |
-| 1 Cœur pur | ✅ codec 256 + protobuf mesh + framing série | **121 tests Vitest**, vecteurs octet-pour-octet depuis `tactical.py` / `meshtastic` |
-| 2 Store | ✅ IndexedDB (schéma miroir SQLite) + OPFS tuiles + cache LRU | `tsc` |
-| 3 Transports | ✅ Web Serial (framing 0x94 0xC3) + Web Bluetooth (UUID Meshtastic), worker radio dédié | tests framing |
-| 4 Sync | ✅ TacticalSync (ACK, relances, pacing, catch-up, inventaire) + profil quota région/modem | `tests/sync.spec.ts` |
-| 5 Carte + Mission | ✅ MapLibre fond noir pur, PMTiles/MBTiles hors-ligne, couches tactiques, logique Mission pure | `tests/mission.spec.ts` |
-| 6 UI | ✅ topbar, panneau nœuds/messages/objets, barre Mission, fiche nœud, i18n FR, noir pur `#000` | `svelte-check` |
-| 7 PWA | ✅ service worker, manifest, import tuiles, page de garde navigateur, journal | `vite preview` + curl 200 |
-| 8 Validation | ✅ `pytest tests/` Python **inchangé et vert** ; `git status` : seuls `web/` + ce plan sont nouveaux | voir ci-dessous |
+| 0 Scaffold | ✅ Vite + strict TS + Svelte 5 + PWA + Vitest | `npm run build`, `svelte-check` 0 error |
+| 1 Pure core | ✅ 256 codec + mesh protobuf + serial framing | **121 Vitest tests**, byte-for-byte vectors from `tactical.py` / `meshtastic` |
+| 2 Store | ✅ IndexedDB (SQLite mirror schema) + OPFS tiles + LRU cache | `tsc` |
+| 3 Transports | ✅ Web Serial (0x94 0xC3 framing) + Web Bluetooth (Meshtastic UUID), dedicated radio worker | framing tests |
+| 4 Sync | ✅ TacticalSync (ACK, retries, pacing, catch-up, inventory) + region/modem quota profile | `tests/sync.spec.ts` |
+| 5 Map + Mission | ✅ MapLibre pure black background, offline PMTiles/MBTiles, tactical layers, pure Mission logic | `tests/mission.spec.ts` |
+| 6 UI | ✅ topbar, node/message/object panel, Mission bar, node card, i18n FR, pure black `#000` | `svelte-check` |
+| 7 PWA | ✅ service worker, manifest, tile import, browser guard page, log | `vite preview` + curl 200 |
+| 8 Validation | ✅ `pytest tests/` Python **unchanged and green**; `git status`: only `web/` + this plan are new | see below |
 
-Commandes :
+Commands:
 
 ```bash
 cd web
-npm install        # déjà fait
+npm install        # already done
 npm run dev        # http://localhost:5173 (Chrome/Edge, Web Serial + Web Bluetooth)
-npm test           # 121 tests (parité binaire Python incluse)
-npm run vectors    # régénère les vecteurs depuis l'app Python (lecture seule)
-npm run build      # dist/ + service worker (PWA hors-ligne)
+npm test           # 121 tests (Python binary parity included)
+npm run vectors    # regenerates vectors from the Python app (read-only)
+npm run build      # dist/ + service worker (offline PWA)
 ```
 
-## 9. Risques et parades
+## 9. Risks and countermeasures
 
-| Risque | Parade |
+| Risk | Countermeasure |
 |---|---|
-| Web Serial/BLE indisponible (Firefox/Safari) | page de garde claire + plus tard pont local optionnel (hors v1) |
-| Dérive protobuf vs firmware | définitions vendored + tests contre paquets capturés |
-| Quota OPFS / IndexedDB | limites de volume, LRU, vidage contrôlé avec confirmation |
-| Service Worker agressif | stratégie cache-first seulement pour l'app shell ; tuiles jamais mises en cache si réponse invalide (HTTP 200 + content-type image requis) |
-| BLE GATT Meshtastic | UUID service/characteristics Meshtastic standard, reconnexion avec backoff, jamais sur le thread UI |
+| Web Serial/BLE unavailable (Firefox/Safari) | clear guard page + later optional local bridge (out of v1) |
+| Protobuf drift vs firmware | vendored definitions + tests against captured packets |
+| OPFS / IndexedDB quota | volume limits, LRU, controlled wiping with confirmation |
+| Aggressive Service Worker | cache-first strategy only for the app shell; tiles never cached if the response is invalid (HTTP 200 + image content-type required) |
+| Meshtastic BLE GATT | standard Meshtastic service/characteristic UUIDs, reconnection with backoff, never on the UI thread |
