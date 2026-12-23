@@ -4,6 +4,14 @@ All notable versions of **MeshField** (Python PC + Android).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version number
 follows pragmatic [SemVer](https://semver.org/) (see `docs/VERSIONING.md`).
 
+## [1.0.3] — 2026-12-23
+
+### Fixed
+
+- Android: accessibility of the map HUD — icon-only controls (right rail: compass, layers, measure, zoom in/out, recenter, journal; GPS detail pill; see-banner close button) now expose a `contentDescription` for TalkBack, backed by new `a11y_*` strings declared in both FR and EN catalogues.
+- Android: top status band text floor raised from 8–9 sp to 10 sp (ON/OFF label, node ID/hardware badge, GPS source label, cache label) so compact labels stay readable in the field and absorb the +30 % i18n growth rule without truncation.
+- Android: the landscape compact band showed the link state as a colored dot only; the ON/OFF label now sits next to it, as in portrait (no more color-only state encoding).
+
 ## [1.0.2] — 2026-12-19
 
 ### Fixed

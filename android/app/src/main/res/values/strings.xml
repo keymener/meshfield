@@ -398,4 +398,14 @@
     <string name="note_trace_mission">Trace Mission</string>
     <string name="status_mesh_resuming">%1$s (reprise…)</string>
     <string name="toast_preset_throttle">Attends ~5 s avant un autre texto</string>
+    <!-- Accessibility: content descriptions for icon-only controls (TalkBack) -->
+    <string name="a11y_basemap">Fonds de carte et couches</string>
+    <string name="a11y_dismiss">Fermer</string>
+    <string name="a11y_gps_detail">Détails GPS</string>
+    <string name="a11y_journal">Journal des messages</string>
+    <string name="a11y_measure">Outil de mesure</string>
+    <string name="a11y_recenter">Centrer sur le nœud visible</string>
+    <string name="a11y_reset_north">Réorienter la carte au nord</string>
+    <string name="a11y_zoom_in">Zoom avant</string>
+    <string name="a11y_zoom_out">Zoom arrière</string>
 </resources>

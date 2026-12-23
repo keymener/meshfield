@@ -41,6 +41,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,7 +143,7 @@ fun TopStatusChip(
             Text(
                 stringResource(if (connected) R.string.nav_on else R.string.nav_off),
                 color = if (connected) HudGreen else HudAmber,
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
@@ -203,7 +205,7 @@ fun TopStatusChip(
             Text(
                 cacheText,
                 color = HudMuted,
-                fontSize = 8.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
@@ -257,7 +259,7 @@ private fun NodeIdHardwareBadge(
     Text(
         label,
         color = HudPaper,
-        fontSize = 9.sp,
+        fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -311,6 +313,13 @@ private fun CompactStatusChip(
             maxLines = 1,
         )
         StatusDot(connected)
+        Text(
+            stringResource(if (connected) R.string.nav_on else R.string.nav_off),
+            color = if (connected) HudGreen else HudAmber,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+        )
         NodeIdHardwareBadge(
             nodeId = nodeId,
             hardware = hardwareText,
@@ -366,7 +375,7 @@ private fun CompactStatusChip(
             Text(
                 cacheText,
                 color = HudMuted,
-                fontSize = 8.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
@@ -388,6 +397,7 @@ private fun GpsSatellitePill(
 ) {
     var open by remember { mutableStateOf(false) }
     val tint = gpsSourceTint(source, level)
+    val detailDesc = stringResource(R.string.a11y_gps_detail)
     val shortLabel = when (source) {
         PositionSource.Node -> stringResource(R.string.hud_gps_source_node)
         PositionSource.Phone -> stringResource(R.string.hud_gps_source_phone)
@@ -409,6 +419,7 @@ private fun GpsSatellitePill(
                     .clip(RoundedCornerShape(6.dp))
                     .background(tint.copy(alpha = 0.14f))
                     .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                    .semantics { contentDescription = detailDesc }
                     .clickable { open = true },
                 contentAlignment = Alignment.Center,
             ) {
@@ -434,7 +445,7 @@ private fun GpsSatellitePill(
         Text(
             shortLabel,
             color = tint,
-            fontSize = if (compact) 9.sp else 10.sp,
+            fontSize = if (compact) 10.sp else 11.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
         )
@@ -733,6 +744,7 @@ fun TacticalSeeBannerBar(
     modifier: Modifier = Modifier,
 ) {
     if (text.isBlank()) return
+    val dismissDesc = stringResource(R.string.a11y_dismiss)
     Row(
         modifier
             .fillMaxWidth()
@@ -768,6 +780,7 @@ fun TacticalSeeBannerBar(
             fontSize = 14.sp,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
+                .semantics { contentDescription = dismissDesc }
                 .clickable(onClick = onDismiss)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         )
@@ -799,25 +812,36 @@ fun RightThumbRail(
         RailIconBtn(
             onClick = onResetNorth,
             round = true,
+            contentDescription = stringResource(R.string.a11y_reset_north),
         ) {
             RailGlyph.CompassNorth(bearing = mapBearing)
         }
-        RailIconBtn(onClick = onBasemap) {
+        RailIconBtn(
+            onClick = onBasemap,
+            contentDescription = stringResource(R.string.a11y_basemap),
+        ) {
             RailGlyph.Layers(HudPaper)
         }
         RailIconBtn(
             onClick = onMeasure,
             active = measuring,
             activeTint = Color(0xFF39FF14),
+            contentDescription = stringResource(R.string.a11y_measure),
         ) {
             RailGlyph.Ruler(if (measuring) Color(0xFF39FF14) else HudPaper)
         }
         ZoomPill(onZoomIn = onZoomIn, onZoomOut = onZoomOut)
-        RailIconBtn(onClick = onRecenter) {
+        RailIconBtn(
+            onClick = onRecenter,
+            contentDescription = stringResource(R.string.a11y_recenter),
+        ) {
             RailGlyph.RecenterTarget(HudPaper)
         }
         Box {
-            RailIconBtn(onClick = onJournal) {
+            RailIconBtn(
+                onClick = onJournal,
+                contentDescription = stringResource(R.string.a11y_journal),
+            ) {
                 RailGlyph.MessageBubble(if (unreadMessages > 0) HudMsgOrange else HudMuted)
             }
             if (unreadMessages > 0) {
@@ -846,6 +870,8 @@ fun RightThumbRail(
 
 @Composable
 private fun ZoomPill(onZoomIn: () -> Unit, onZoomOut: () -> Unit) {
+    val zoomInDesc = stringResource(R.string.a11y_zoom_in)
+    val zoomOutDesc = stringResource(R.string.a11y_zoom_out)
     Column(
         Modifier
             .width(48.dp)
@@ -857,6 +883,7 @@ private fun ZoomPill(onZoomIn: () -> Unit, onZoomOut: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
+                .semantics { contentDescription = zoomInDesc }
                 .clickable(onClick = onZoomIn)
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
@@ -873,6 +900,7 @@ private fun ZoomPill(onZoomIn: () -> Unit, onZoomOut: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
+                .semantics { contentDescription = zoomOutDesc }
                 .clickable(onClick = onZoomOut)
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
@@ -888,6 +916,7 @@ private fun RailIconBtn(
     active: Boolean = false,
     activeTint: Color = HudGreen,
     round: Boolean = false,
+    contentDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     val shape = if (round) RoundedCornerShape(50) else RoundedCornerShape(10.dp)
@@ -897,6 +926,9 @@ private fun RailIconBtn(
             .clip(shape)
             .background(if (active) activeTint.copy(alpha = 0.18f) else HudInk)
             .border(1.dp, if (active) activeTint else Color(0xFF4D6356), shape)
+            .semantics {
+                contentDescription?.let { this.contentDescription = it }
+            }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

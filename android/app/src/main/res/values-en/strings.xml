@@ -400,4 +400,14 @@
     <string name="note_trace_mission">Trace Mission</string>
     <string name="status_mesh_resuming">%1$s (resuming…)</string>
     <string name="toast_preset_throttle">Wait ~5 s before another text</string>
+    <!-- Accessibility: content descriptions for icon-only controls (TalkBack) -->
+    <string name="a11y_basemap">Basemap and layers</string>
+    <string name="a11y_dismiss">Dismiss</string>
+    <string name="a11y_gps_detail">GPS details</string>
+    <string name="a11y_journal">Message journal</string>
+    <string name="a11y_measure">Measure tool</string>
+    <string name="a11y_recenter">Center on visible node</string>
+    <string name="a11y_reset_north">Rotate map to north</string>
+    <string name="a11y_zoom_in">Zoom in</string>
+    <string name="a11y_zoom_out">Zoom out</string>
 </resources>
