@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MeshField — Overview</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="site">
+  <span class="brand">MeshField</span>
+  <nav>
+    <a href="index.html" class="active">Overview</a>
+    <a href="documentation.html">Documentation</a>
+    <a href="protocol.html">Protocol</a>
+    <a href="../index.html" lang="fr">Français</a>
+    <a href="https://github.com/keymener/meshfield" class="github">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>MeshField</h1>
+<p class="subtitle">An offline field application for teams coordinated via
+<a href="https://meshtastic.org">Meshtastic</a> nodes: offline map, node positions,
+tactical objects (points, zones, paths) and messages, exchanged between a
+<strong>Python PC</strong> station and <strong>Android</strong> clients over the LoRa mesh.</p>
+
+<div class="badges">
+  <span class="badge">Latest version: see <a href="https://github.com/keymener/meshfield/blob/main/CHANGELOG.md">CHANGELOG.md</a> on GitHub</span>
+  <span class="badge">License: <strong>GPL-3.0-or-later</strong></span>
+  <span class="badge">Platforms: <strong>Windows PC + Android 7.0+</strong></span>
+  <span class="badge">Operation: <strong>100% offline</strong></span>
+</div>
+
+<p>Source code, releases and reference documentation:
+<a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a>.</p>
+
+<h2>Architecture</h2>
+<pre><code>PC Python (PySide6)  ◄──USB serial / BLE──►  Meshtastic node  ◄──BLE──►  Android (Kotlin/Compose)
+        │                                         │  LoRa mesh          │
+        └─────────────── private port 256 (PRIVATE_APP) ──────────────────┘
+                          proprietary binary frames (tactical)
+        standard Meshtastic ports (POSITION, TELEMETRY, NODEINFO): reception
+        and display of nodes without the application.</code></pre>
+
+<ul>
+  <li><strong>PC</strong> (<code>src/meshfield/</code>): PySide6 interface, MapLibre map in a
+  WebView2 (system Edge), radio link USB serial or BLE via the <code>meshtastic</code> library,
+  local SQLite store, MBTiles/PMTiles tile cache.</li>
+  <li><strong>Android</strong> (<code>android/</code>): Kotlin/Compose client (minSdk 24 / Android 7.0+),
+  BLE GATT link to a node, MapLibre Native map, same tactical frames.
+  Package: <code>org.meshfield.app</code>.</li>
+  <li><strong>Shared protocol</strong>: private port <strong>256</strong>, little-endian, formats documented
+  in <a href="https://github.com/keymener/meshfield/blob/main/docs/PROTOCOL.md">docs/PROTOCOL.md</a>;
+  codecs isolated in <code>tactical.py</code> (PC) and <code>TacticalCodec.kt</code> (Android).
+  Tactical TX pacing: ~1 packet / 5 s, never a burst.</li>
+  <li><strong>100% offline</strong>: no tile or data is required online at runtime;
+  basemaps are local files (MBTiles / PMTiles) in <code>data/</code>.</li>
+</ul>
+
+<h2>Features</h2>
+<div class="cards">
+  <div class="card">
+    <h3>Messages</h3>
+    <p>Channel texts or direct node messages (PC + Android), local history
+    (SQLite on PC). System notifications on Android for received texts and objects.</p>
+  </div>
+  <div class="card">
+    <h3>Offline map</h3>
+    <p>Local raster basemaps (MBTiles / PMTiles) imported into the application,
+    bounded-volume LRU cache, bounded preloading of the visible area. Open sources
+    only (IGN Géoplateforme Licence Ouverte 2.0, OpenFreeMap/Protomaps/OSM).</p>
+  </div>
+  <div class="card">
+    <h3>Positions and telemetry</h3>
+    <p>Node positions, battery and GPS displayed — including nodes <em>without</em>
+    the application, via the standard Meshtastic ports (POSITION, TELEMETRY, NODEINFO)
+    received and decoded.</p>
+  </div>
+  <div class="card">
+    <h3>Tactical objects</h3>
+    <p>Points (waypoints), zones (polygons) and paths (polylines) created, edited, published
+    and synchronized over the mesh via private port 256, with per-object and per-node
+    synchronization statuses.</p>
+  </div>
+  <div class="card">
+    <h3>Campaigns</h3>
+    <p>One active campaign at a time; objects, hidings, inventory and TX queue
+    isolated per campaign. Switch and deletion with confirmation; synchronization
+    with neighbors on the same campaign.</p>
+  </div>
+  <div class="card">
+    <h3>Peer-to-peer synchronization</h3>
+    <p>Inventories, application ACKs and anti-entropy digest on port 256:
+    native synchronization over the LoRa mesh, <strong>with no server or infrastructure</strong>.
+    Radio quota computed from the local node's region/modem.</p>
+  </div>
+  <div class="card">
+    <h3>FR / EN interface</h3>
+    <p>User-visible texts internationalized (French / English) on PC and Android;
+    complete French fallback.</p>
+  </div>
+  <div class="card">
+    <h3>Diagnostic logs</h3>
+    <p><code>meshfield.log</code> on PC (<code>data/logs/</code>) and Android
+    (<code>files/logs/</code>), Logcat tag <code>MeshField</code>. Secrets (PSK, keys)
+    automatically masked.</p>
+  </div>
+</div>
+
+<h2>MeshField and ATAK</h2>
+<p><a href="https://github.com/deptofdefense/AndroidTacticalAssaultKit-CIV">ATAK</a> is an
+excellent application — free, open source and very complete. MeshField does not seek to
+replace it: it targets a different niche — small <strong>100% disconnected</strong> teams
+that want native tactical synchronization over Meshtastic, with no server.</p>
+<table>
+  <tr><th></th><th>ATAK</th><th>MeshField</th></tr>
+  <tr>
+    <td><strong>Multi-station sync</strong></td>
+    <td>Requires a <strong>TAK Server</strong> (central hub, certificates, enrollment)</td>
+    <td><strong>Native peer-to-peer over the LoRa mesh</strong> (port 256), zero infrastructure</td>
+  </tr>
+  <tr>
+    <td><strong>Meshtastic integration</strong></td>
+    <td>Official plugin carrying CoT XML (verbose); the companion Meshtastic app must keep
+    running in the background in addition to ATAK on each station</td>
+    <td>Native Meshtastic protocol, <strong>a single app</strong>: direct BLE/USB link to the
+    node, compact binary frames (≤ 233 bytes)</td>
+  </tr>
+  <tr>
+    <td><strong>Field onboarding</strong></td>
+    <td>Server, certificates, enrollment, CoT paradigm</td>
+    <td>No account, no certificate, no server: plug in the node, create a campaign,
+    it synchronizes</td>
+  </tr>
+  <tr>
+    <td><strong>Governance</strong></td>
+    <td>Ecosystem driven by the DoD (TAK CSB)</td>
+    <td>GPL-3.0, protocol documented and modifiable by everyone</td>
+  </tr>
+</table>
+<p class="note">When to prefer ATAK: need for interoperability with the TAK ecosystem
+(WinTAK, iTAK, TAK Server), a central command server, or ATAK's functional richness.
+Full detail in the
+<a href="https://github.com/keymener/meshfield#why-not-atak">repository README</a>.</p>
+
+<h2>Known limitations</h2>
+<ul>
+  <li><strong>Range</strong> limited by the radio link (BLE ~10 m, LoRa depending on terrain);
+  packet loss is handled by retries (3 attempts max, 20 s spacing) and anti-burst ACK —
+  an unconfirmed object stays local.</li>
+  <li><strong>Radio quota</strong> (regional duty cycle, e.g. EU_868): tactical transmissions
+  may be <strong>deferred</strong>; the interface and the journal indicate it.</li>
+  <li><strong>Encryption</strong>: that of the Meshtastic channel (PSK configured on the node);
+  the application does not encrypt port 256 frames itself.</li>
+  <li><strong>Maps</strong>: tiles must be preloaded in advance; outside the cache,
+  a placeholder is displayed.</li>
+  <li><strong>Android GPS</strong>: if the node has no fix, fall back to the phone's GPS;
+  no position is ever invented.</li>
+</ul>
+
+<h2>Screenshots</h2>
+<p>Demo images (placeholders) — to be replaced with real application screenshots,
+keeping the same filenames in <code>assets/img/</code>.</p>
+<div class="shots">
+  <figure class="shot">
+    <img src="../assets/img/pc-main.png" alt="MeshField main view on PC: map, node list and messages">
+    <figcaption>PC — main view: map, nodes, messages</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="../assets/img/pc-objects.png" alt="Tactical object creation on PC: point, zone, path">
+    <figcaption>PC — tactical objects: point / zone / path</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="../assets/img/android-map.png" alt="MeshField full-screen map on Android with bottom bar">
+    <figcaption>Android — map + bottom bar</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="../assets/img/android-pose.png" alt="MeshField Pose sheet on Android: point, zone, path">
+    <figcaption>Android — Pose sheet</figcaption>
+  </figure>
+</div>
+
+<h2>Getting started</h2>
+<p>The <a href="documentation.html">complete documentation</a> covers installation (PC and
+Android), configuration, day-to-day use and troubleshooting. The
+<a href="protocol.html">exchange protocol</a> (port 256) is described separately.
+All code and reference docs are on
+<a href="https://github.com/keymener/meshfield">GitHub</a>.</p>
+
+</main>
+<footer class="site">
+  MeshField — GPL-3.0-or-later license —
+  <a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a><br>
+  Static presentation site, no tracking, no online service.
+</footer>
+<script src="../assets/lightbox.js" defer></script>
+</body>
+</html>

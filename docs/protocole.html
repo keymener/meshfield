@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MeshField — Protocole d'échange (port 256)</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="site">
+  <span class="brand">MeshField</span>
+  <nav>
+    <a href="index.html">Présentation</a>
+    <a href="documentation.html">Documentation</a>
+    <a href="protocole.html" class="active">Protocole</a>
+    <a href="en/protocol.html" lang="en">English</a>
+    <a href="https://github.com/keymener/meshfield" class="github">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>Protocole d'échange — port privé 256</h1>
+<p class="subtitle">Résumé des trames binaires propriétaires échangées entre stations PC et
+Android via le mesh Meshtastic. Référence complète :
+<a href="https://github.com/keymener/meshfield/blob/main/docs/PROTOCOL.md">docs/PROTOCOL.md</a>
+dans le dépôt <a href="https://github.com/keymener/meshfield">GitHub</a>.</p>
+
+<h2>Conventions générales</h2>
+<ul>
+  <li><strong>Port</strong> : <code>PRIVATE_APP</code> = <strong>256</strong>.</li>
+  <li><strong>Endianness</strong> : little-endian partout (Python <code>struct</code> préfixé
+  <code>&lt;</code> ; Kotlin <code>ByteOrder.LITTLE_ENDIAN</code>).</li>
+  <li><strong>Taille max de payload</strong> : <strong>233 octets</strong> (plafond d'un paquet LoRa).</li>
+  <li><strong>Coordonnées</strong> : degrés décimaux × <strong>1e7</strong> en <code>int32</code>
+  signé (convention Meshtastic <code>latI</code>/<code>lonI</code>) ; valides si
+  lat ∈ [-90, 90] et lon ∈ [-180, 180].</li>
+  <li><strong>Identifiant d'objet</strong> : <code>uint16</code> (0–65535).</li>
+  <li><strong>CRC</strong> : CRC32 (zlib) du payload canonique ; les digests d'inventaire sont
+  triés <code>(code, id, crc)</code> avant calcul — même ordre PC et Android.</li>
+  <li><strong>Champs optionnels en fin de trame</strong> (si la place le permet) :
+  note <code>[len u8][UTF-8 ≤ 80 o]</code> ; auteur <code>[0x00][len u8][UTF-8 ≤ 16 o]</code>.</li>
+</ul>
+<p class="note">Codecs de référence : <code>src/meshfield/tactical.py</code> (PC) et
+<code>android/.../TacticalCodec.kt</code> (Android) — <strong>toute modification doit être
+faite des deux côtés dans le même lot</strong>.</p>
+
+<h2>Types de trames (1er octet)</h2>
+<table>
+  <tr><th>Code</th><th>Nom</th><th>Disposition (little-endian)</th></tr>
+  <tr><td><code>0x01</code></td><td>Waypoint</td><td><code>&lt;BHiiB</code> : type u8, id u16, lat i32, lon i32, icône u8 (12 o) + note/auteur</td></tr>
+  <tr><td><code>0x02</code></td><td>Zone (polygone)</td><td>en-tête <code>&lt;BHB</code> (type, id u16, nb sommets u8) + nb × point <code>&lt;ii</code> (8 o) ; 3 à 28 sommets</td></tr>
+  <tr><td><code>0x03</code></td><td>ACK</td><td><code>&lt;BBHI</code> : type, code kind u8 (1=point, 2=zone, 3=chemin), id u16, crc32 u32 (8 o)</td></tr>
+  <tr><td><code>0x04</code></td><td>Inventaire</td><td>en-tête <code>&lt;BB</code> (type, count) + count × <code>&lt;BHI</code> (code u8, id u16, crc u32 = 7 o) ; ≤ 33 entrées/trame, multi-trames sinon</td></tr>
+  <tr><td><code>0x05</code></td><td>Offre</td><td>3 o : type, sending u8, total u8</td></tr>
+  <tr><td><code>0x06</code></td><td>Chemin (route)</td><td>même disposition que la zone ; 2 à 28 étapes</td></tr>
+  <tr><td><code>0x07</code></td><td>Record (objet stocké)</td><td><code>&lt;BBBBHB16sII</code> : type, code u8, flags u8 (bit 0 = supprimé), icône u8, id u16, nb points u8, uuid 16 o, created_at u32, updated_at u32 + points + note/auteur</td></tr>
+  <tr><td><code>0x08</code></td><td>Sync request</td><td><code>&lt;BI</code> : type, since u32 (timestamp Unix ; 0 = tout demander)</td></tr>
+  <tr><td><code>0x09</code></td><td>Campagne</td><td>type u8 + uuid 16 o + len u8 + nom UTF-8 (≤ 48 o)</td></tr>
+  <tr><td><code>0x0A</code></td><td>Node status</td><td><code>&lt;BBiiiBBBH</code> : type, flags u8, lat i32, lon i32, alt i32, sats u8, fix u8, batterie u8, tension mV u16</td></tr>
+  <tr><td><code>0x0B</code></td><td>Truth (digest)</td><td><code>&lt;BB16sHHIII</code> : type, flags u8, uuid campagne 16 o, alive u16, tomb u16, max_updated u32, set_crc u32, tomb_crc u32 (34 o)</td></tr>
+</table>
+<p>Flags <code>node_status</code> : <code>0x01</code> lat/lon, <code>0x02</code> altitude,
+<code>0x04</code> satellites, <code>0x08</code> type de fix, <code>0x10</code> batterie,
+<code>0x20</code> tension.</p>
+
+<h2>Gestion d'erreur</h2>
+<ul>
+  <li><strong>Réception</strong> : les décodeurs (<code>decode_payload</code> / <code>inspect_payload</code>
+  PC, décodeurs Kotlin) retournent <code>None</code>/<code>null</code> si la trame est tronquée,
+  hors limites ou invalide (contrôles de longueur avant chaque <code>unpack</code>, bornes de
+  compte, validation lat/lon, <code>struct.error</code> capturé). Une trame corrompue est
+  <strong>rejetée sans planter</strong> et sans écraser un état plus récent.</li>
+  <li><strong>Émission</strong> : <code>TacticalError</code> (PC) / équivalent Kotlin levé
+  <strong>avant</strong> d'occuper le canal radio si la donnée sortante est invalide
+  (coordonnées hors limites, id hors 0–65535, zone &gt; 28 sommets, payload &gt; 233 o,
+  campagne sans UUID valide…).</li>
+  <li><strong>Idempotence RX</strong> : déduplication par <code>mesh_id</code> ; ne jamais
+  écraser une donnée propriétaire plus récente par une trame standard plus ancienne.</li>
+</ul>
+
+<h2>Cadence TX (anti-rafale, règle projet)</h2>
+<ul>
+  <li>~<strong>1 paquet mesh par tick de 5 s</strong> ; rafale immédiate max
+  <code>HEAL_IMMEDIATE = 1</code>.</li>
+  <li>ACK : pas de renvoi avant <code>ACK_GAP = 15 s</code>, file dédupliquée,
+  <code>wantAck=0</code> pour les ACK d'affichage et <code>node_status</code> (évite les
+  tempêtes ACK/NAK).</li>
+  <li>Retries : <code>RETRY_AFTER = 20 s</code>, <code>MAX_ATTEMPTS = 3</code>.</li>
+  <li>Inventaire périodique : <code>INVENTORY_EVERY = 180 s</code> ; heal plafonné
+  (<code>INVENTORY_HEAL_LIMIT = 6</code>).</li>
+  <li>Télémétrie nœud (<code>0x0A</code>) : <strong>1 trame / minute</strong> via le tick.</li>
+  <li><strong>Quota radio</strong> calculé depuis la région/modem du nœud local (jamais codé
+  en dur) ; si le quota refuse, l'envoi est <strong>différé</strong> et l'UI + le journal
+  l'indiquent.</li>
+</ul>
+
+<h2>Ports Meshtastic standard</h2>
+<p><code>POSITION_APP</code>, <code>TELEMETRY_APP</code>, <code>NODEINFO_APP</code> sont
+<strong>reçus, décodés et affichés</strong> pour les nœuds <strong>sans</strong> l'application
+(PC <code>radio.py</code>, Android <code>RadioClient.kt</code>). L'émission maison reste
+exclusivement sur le port privé 256.</p>
+
+<p class="note">Pour le détail des mécanismes de synchronisation (digest de vérité,
+inventaire, offre, récupération, tombstones, LWW, quota), voir
+<a href="https://github.com/keymener/meshfield/blob/main/docs/robustesse-radio.md">docs/robustesse-radio.md</a>
+et la <a href="documentation.html#synchro">section Synchronisation</a> de la documentation.</p>
+
+</main>
+<footer class="site">
+  MeshField — licence GPL-3.0-or-later —
+  <a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a><br>
+  Site de présentation statique, sans suivi ni service en ligne.
+</footer>
+<script src="assets/lightbox.js" defer></script>
+</body>
+</html>

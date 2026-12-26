@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MeshField — Documentation d'utilisation</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="site">
+  <span class="brand">MeshField</span>
+  <nav>
+    <a href="index.html">Présentation</a>
+    <a href="documentation.html" class="active">Documentation</a>
+    <a href="protocole.html">Protocole</a>
+    <a href="en/documentation.html" lang="en">English</a>
+    <a href="https://github.com/keymener/meshfield" class="github">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>Documentation d'utilisation</h1>
+<p class="subtitle">Guide complet pour installer, configurer et utiliser MeshField
+sur PC Windows et Android. Référence : dépôt
+<a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a>.</p>
+
+<div class="toc">
+<strong>Sommaire</strong>
+<ul>
+  <li><a href="#prereques">1. Prérequis</a></li>
+  <li><a href="#installation-pc">2. Installation PC (Windows)</a></li>
+  <li><a href="#configuration">3. Configuration</a></li>
+  <li><a href="#connexion-radio">4. Connexion radio</a></li>
+  <li><a href="#carte">5. Carte hors-ligne</a></li>
+  <li><a href="#messages">6. Messages</a></li>
+  <li><a href="#objets">7. Objets tactiques</a></li>
+  <li><a href="#campagnes">8. Campagnes</a></li>
+  <li><a href="#synchro">9. Synchronisation mesh</a></li>
+  <li><a href="#android">10. Android</a></li>
+  <li><a href="#journaux">11. Journaux</a></li>
+  <li><a href="#depannage">12. Dépannage</a></li>
+  <li><a href="#limites">13. Limites</a></li>
+  <li><a href="#references">14. Références</a></li>
+</ul>
+</div>
+
+<h2 id="prereques">1. Prérequis</h2>
+<h3>PC (Python)</h3>
+<ul>
+  <li>Windows 10/11 x64.</li>
+  <li><strong>Python 3.12</strong> (version testée ; 3.10+ probable mais non validée).</li>
+  <li><strong>Microsoft Edge WebView2 Runtime (Evergreen)</strong> pour la carte — présent sur
+  la plupart des Windows 10/11 récents ; sinon :
+  <a href="https://developer.microsoft.com/microsoft-edge/webview2/#download-section">page de téléchargement WebView2</a>.</li>
+  <li>Un nœud Meshtastic joignable en <strong>USB série</strong> ou en <strong>BLE</strong>.</li>
+</ul>
+<h3>Android</h3>
+<ul>
+  <li>Android <strong>7.0+</strong> (minSdk 24), Bluetooth LE.</li>
+  <li>Pour compiler : Android SDK (compileSdk 37) + fichier <code>android/local.properties</code>
+  contenant <code>sdk.dir=...</code> (fichier local, <strong>non commité</strong>).</li>
+</ul>
+
+<h2 id="installation-pc">2. Installation PC (Windows)</h2>
+<h3>Depuis les sources</h3>
+<pre><code class="bat">python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+lancer.bat          REM ou : .venv\Scripts\python.exe lancer.py</code></pre>
+<p>Le dossier <code>data/</code> (store SQLite, tuiles, journaux) est créé au premier lancement
+et n'est pas versionné.</p>
+<h3>Version packagée (exe)</h3>
+<p>Le build PyInstaller « one-folder » produit <code>dist/MeshField/MeshField.exe</code>
+(données utilisateur dans <code>dist/MeshField/data/</code>, créées au lancement).
+Pour le construire depuis le dépôt :</p>
+<pre><code class="bat">packaging\build_windows.bat</code></pre>
+<p>Prérequis machine cible : Windows 10/11 x64 + WebView2 Runtime. Voir
+<a href="https://github.com/keymener/meshfield/blob/main/docs/packaging-windows.md">docs/packaging-windows.md</a>.</p>
+<h3>Tests PC</h3>
+<pre><code class="bat">.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest tests/</code></pre>
+
+<h2 id="configuration">3. Configuration</h2>
+<p>Configuration opérateur (optionnelle) : copier <code>settings.example.json</code> vers
+<code>data/settings.json</code>. Champs disponibles :</p>
+<table>
+  <tr><th>Clé</th><th>Role</th><th>Exemple</th></tr>
+  <tr><td><code>theme</code></td><td>Thème de l'interface</td><td><code>"dark"</code></td></tr>
+  <tr><td><code>ack_timeout_s</code></td><td>Délai d'attente d'ACK applicatif (secondes)</td><td><code>60</code></td></tr>
+  <tr><td><code>silent_min</code></td><td>Seuil de silence d'un nœud (minutes) avant alerte</td><td><code>10</code></td></tr>
+  <tr><td><code>battery_pct</code></td><td>Seuil de batterie basse (%)</td><td><code>20</code></td></tr>
+  <tr><td><code>map_desaturated</code></td><td>Fond de carte désaturé</td><td><code>false</code></td></tr>
+  <tr><td><code>quick_orders</code></td><td>Ordres rapides prédéfinis (textes courts)</td><td><code>["Retour base", "Stop", ...]</code></td></tr>
+</table>
+
+<h2 id="connexion-radio">4. Connexion radio</h2>
+<ul>
+  <li>Sur PC : sélecteur de liaison <strong>Serial / Bluetooth</strong> dans l'interface —
+  ports COM ou scan BLE (filtré sur le service Meshtastic, ~10 s). Un seul transport à la fois ;
+  le worker radio tourne hors du thread UI.</li>
+  <li>Sur Android : écran d'appairage BLE, puis la carte s'ouvre dès que la liaison est
+  <em>Live</em>. Heartbeat périodique pour garder la session GATT active.</li>
+  <li>Canaux Meshtastic : liste et sélection des canaux (PRIMARY / secondaires). Le sélecteur
+  de canal filtre l'affichage (liste + carte) et porte les envois tactiques.</li>
+</ul>
+<figure class="inline-shot">
+  <img src="assets/img/pc-radio.png" alt="Carte de connexion radio de MeshField sur PC : sélecteur Serial/Bluetooth et scan BLE">
+  <figcaption>PC — connexion radio : sélecteur Serial / Bluetooth, scan BLE (~10 s)</figcaption>
+</figure>
+<div class="note warn">Surveillance de liaison muette (PC, depuis 1.0.1) : si le nœud local ne
+répond plus (aucun paquet entrant pendant 4 min avec une émission <code>wantAck</code> restée
+sans réponse pendant 1 min), l'UI l'affiche (libellé rouge, barre d'état, journal) au lieu de
+rester « connecté ». Les retries et la synchronisation sont mis en pause puis reprennent
+automatiquement au rétablissement.</div>
+
+<h2 id="carte">5. Carte hors-ligne</h2>
+<ul>
+  <li>Fonds de carte raster : fichiers <strong>MBTiles</strong> ou <strong>PMTiles</strong> locaux,
+  importés dans l'application (dossier <code>data/</code>) ; cache LRU à volume borné.</li>
+  <li>Préchargement borné de la zone visible (plafond de tuiles configurable, menu
+  <strong>Tools → Cache</strong> sur PC : statut, plafond en Mo, vidage).</li>
+  <li>Sources ouvertes uniquement (IGN Géoplateforme Licence Ouverte 2.0,
+  OpenFreeMap/Protomaps/OSM). Toute requête HTTP de tuiles porte un User-Agent explicite
+  avec nom + version de l'app ; <code>tile.openstreetmap.org</code> n'est jamais interrogé
+  en masse ; une tuile n'est cachée qu'après HTTP 200 + Content-Type image valide
+  (jamais de 403/429/5xx/HTML).</li>
+  <li>Hors cache, un placeholder est affiché. Affichage désaturé optionnel
+  (<code>map_desaturated</code>).</li>
+</ul>
+
+<h2 id="messages">6. Messages</h2>
+<ul>
+  <li>Textes de <strong>canal</strong> ou <strong>message direct</strong> vers un nœud (PC + Android) ;
+  cible d'émission : canal courant ou nœud (DM).</li>
+  <li>Historique local : SQLite sur PC (<code>messages.sqlite</code>), store dédié sur Android.</li>
+  <li><strong>Android</strong> : notifications système pour les textes reçus et les points/zones
+  reçus (canaux de notification dédiés, permission <code>POST_NOTIFICATIONS</code> sur API 33+).
+  Objet reçu hors du viewport : bannière ambre + bouton <em>View</em>.</li>
+</ul>
+
+<h2 id="objets">7. Objets tactiques</h2>
+<p>Types géométriques échangés sur le mesh (port privé 256) :</p>
+<table>
+  <tr><th>Type</th><th>Code</th><th>Role</th></tr>
+  <tr><td>Point (waypoint)</td><td><code>0x01</code></td><td>Marqueur lat/lon + icône + note</td></tr>
+  <tr><td>Zone (polygone)</td><td><code>0x02</code></td><td>Polygone ≥ 3 sommets (3 à 28)</td></tr>
+  <tr><td>Chemin (route)</td><td><code>0x06</code></td><td>Polyligne ≥ 2 étapes (2 à 28)</td></tr>
+  <tr><td>Enregistrement daté</td><td><code>0x07</code></td><td>Forme unifiée + uuid + <code>created_at</code>/<code>updated_at</code> + drapeau de suppression</td></tr>
+</table>
+<ul>
+  <li>Note courte, auteur court, icône ; création / édition / publication / masquage local.</li>
+  <li>Liste d'objets, statuts de synchronisation (« en attente », « affiché », « non confirmé »…)
+  et badge de sync par nœud (PC : liste ; Android : carte du nœud).</li>
+  <li>Suppression collaborative : l'objet est marqué <code>deleted</code> et propagé comme
+  tombstone (<code>0x07</code>), pas effacé silencieusement. Le masquage local mémorise le CRC
+  pour ne pas réafficher une copie encore vivante ailleurs.</li>
+  <li>Résolution des conflits : <strong>last-write-wins</strong> sur <code>updated_at</code> ;
+  une trame sans horloge ne remplace jamais une révision datée connue.</li>
+</ul>
+<figure class="inline-shot">
+  <img src="assets/img/pc-objects.png" alt="Outils de création d'objets tactiques de MeshField sur PC : point, zone, chemin">
+  <figcaption>PC — création d'objets tactiques sur la carte : point / zone / chemin</figcaption>
+</figure>
+
+<h2 id="campagnes">8. Campagnes</h2>
+<ul>
+  <li>Une <strong>campagne active</strong> à la fois ; objets, masquages, inventaire et file
+  d'émission sont <strong>isolés par campagne</strong>.</li>
+  <li><strong>Basculer</strong> de campagne = filtre carte/sync/TX (les objets des autres
+  campagnes restent en base et réapparaissent au retour) ; file TX vidée ; inventaire de la
+  campagne active.</li>
+  <li><strong>Effacer</strong> (avec confirmation) : supprime la campagne et ses objets, arrête
+  la file TX, active une autre campagne ou une nouvelle vide.</li>
+  <li>À la création/bascule, la campagne est <strong>annoncée sur le mesh</strong> (trame
+  <code>0x09</code>) avant l'inventaire, pour que les pairs filtrent correctement
+  « même campagne ».</li>
+</ul>
+<figure class="inline-shot">
+  <img src="assets/img/pc-campaign.png" alt="Sélecteur de campagne de MeshField sur PC : combo, nouveau, partager, effacer">
+  <figcaption>PC — campagnes : sélecteur, nouvelle campagne, partager, effacer</figcaption>
+</figure>
+
+<h2 id="synchro">9. Synchronisation mesh</h2>
+<p>Synchronisation pair-à-pair native sur le port 256, sans serveur. Mécanismes :</p>
+<table>
+  <tr><th>Trame</th><th>Code</th><th>Role</th></tr>
+  <tr><td>ACK</td><td><code>0x03</code></td><td>Confirme la réception d'un objet (kind, id, CRC32)</td></tr>
+  <tr><td>Inventaire</td><td><code>0x04</code></td><td>Digest locaux <code>(code, id, crc)</code> pour détecter les trous</td></tr>
+  <tr><td>Digest de vérité</td><td><code>0x0B</code></td><td>Sonde courte (~34 o) : uuid campagne, compteurs, CRC d'ensemble — avant l'inventaire</td></tr>
+  <tr><td>Offre</td><td><code>0x05</code></td><td>Annonce le volume à renvoyer (session de récupération <code>received/announced</code>)</td></tr>
+  <tr><td>Record</td><td><code>0x07</code></td><td>Objet daté (création / révision / tombstone)</td></tr>
+  <tr><td>sync_req</td><td><code>0x08</code></td><td>Demande les objets modifiés après un timestamp (<code>last_sync</code>)</td></tr>
+  <tr><td>Campagne</td><td><code>0x09</code></td><td>Annonce de campagne (uuid + nom)</td></tr>
+  <tr><td>Node status</td><td><code>0x0A</code></td><td>Télémétrie du nœud local (~1 trame / minute)</td></tr>
+</table>
+<ul>
+  <li>À la connexion : <code>sync_req</code> avec le <code>last_sync</code> local, puis sonde
+  <strong>digest</strong> périodique (~180 s). Digest aligné → badge « Sync OK » ; divergent →
+  rattrapage (delta si possible, sinon complet) ou inventaire.</li>
+  <li><strong>Cadence TX (anti-rafale)</strong> : jamais tout d'un coup — ~1 paquet mesh par
+  tick de ~5 s, rafale immédiate max 1, objets vivants avant tombstones. Retries :
+  3 tentatives espacées de 20 s. ACK dédupliqués, pas de renvoi avant ~15 s.</li>
+  <li><strong>Quota radio</strong> calculé depuis la <strong>région/modem du nœud local</strong>
+  (jamais codé en dur) ; si le quota refuse, l'envoi est <strong>différé</strong> et l'UI +
+  le journal l'indiquent (<code>why=duty_hold|quota_wait</code>).</li>
+  <li>Réception défensive : trame corrompue → rejetée sans planter et sans écraser un état
+  plus récent ; déduplication RX par <code>mesh_id</code>.</li>
+</ul>
+<p>Détail complet : <a href="https://github.com/keymener/meshfield/blob/main/docs/robustesse-radio.md">docs/robustesse-radio.md</a>
+et <a href="protocole.html">page Protocole</a> de ce site.</p>
+
+<h2 id="android">10. Android</h2>
+<h3>Compiler et installer</h3>
+<pre><code class="bat">cd android
+REM creer local.properties avec sdk.dir=C:\...\Android\Sdk
+gradlew.bat assembleDebug</code></pre>
+<p>L'APK est produit sous <code>android/app/build/outputs/apk/debug/</code> (non commité).
+Package : <code>org.meshfield.app</code> (installe séparément de l'ancienne application,
+sans migration automatique des données).</p>
+<h3>Utilisation</h3>
+<ul>
+  <li>Écran d'appairage BLE puis carte plein écran dès que la liaison est <em>Live</em> ;
+  badge d'état en haut, barre compacte en bas (texte + <strong>OK</strong>, puis
+  <strong>Pose</strong> / <strong>Mission</strong> / <strong>Tools</strong>).</li>
+  <li>Feuilles : <strong>Pose</strong> (Point/Zone/Chemin), <strong>Tools</strong> (canal, satellite,
+  objets, nœuds, déconnexion, journal), <strong>carte de nœud</strong> (tap sur un marqueur).</li>
+  <li>Actions critiques en 1 geste : envoyer un texte (OK), ouvrir Pose ; tap sur un nœud =
+  sélection + hub.</li>
+  <li>GPS : si le nœud n'a pas de fix, repli sur le GPS du téléphone ; jamais de position inventée.</li>
+  <li>Déchiffrement de canal côté Android (<code>ChannelCrypto</code>, AES-CTR) pour les paquets
+  encore chiffrés avec la clé du canal.</li>
+</ul>
+<div class="shots">
+  <figure class="shot tall">
+    <img src="assets/img/android-pairing.png" alt="Écran d'appairage BLE de MeshField sur Android">
+    <figcaption>Android — appairage BLE</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="assets/img/android-map.png" alt="Carte plein écran de MeshField sur Android avec badge d'état et barre du bas">
+    <figcaption>Android — carte + badge d'état + barre du bas</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="assets/img/android-pose.png" alt="Feuille Pose de MeshField sur Android : point, zone, chemin">
+    <figcaption>Android — feuille Pose (Point / Zone / Chemin)</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="assets/img/android-tools.png" alt="Feuille Tools de MeshField sur Android : canal, objets, nœuds, journal">
+    <figcaption>Android — feuille Tools</figcaption>
+  </figure>
+  <figure class="shot tall">
+    <img src="assets/img/android-node-card.png" alt="Carte de nœud de MeshField sur Android, ouverte par un tap sur un marqueur">
+    <figcaption>Android — carte de nœud (tap sur un marqueur)</figcaption>
+  </figure>
+</div>
+<div class="note">Depuis la version 1.0.0, les menus/panneaux « Mission » ont été retirés de
+l'UI (PC et Android) ; la logique et les trames radio correspondantes sont conservées pour
+compatibilité. Les fonctions générales Campaign, Map et Tools restent disponibles.</div>
+
+<h2 id="journaux">11. Journaux</h2>
+<h3>PC</h3>
+<ul>
+  <li>Fichier courant : <code>data/logs/meshfield.log</code>, rotations <code>.1</code>…<code>.5</code>
+  (~1 Mo chacune). Console : stderr, niveau WARNING et au-dessus.</li>
+  <li>Démarrage automatique avec <code>lancer.bat</code>. Niveau via variable d'environnement :
+  <pre><code class="bat">set MESHFIELD_LOG_LEVEL=DEBUG
+lancer.bat</code></pre>
+  Niveaux : <code>DEBUG</code> | <code>INFO</code> (défaut) | <code>WARNING</code> | <code>ERROR</code>.
+  Fichier alternatif : <code>set MESHFIELD_LOG_FILE=C:\Temp\mesh.log</code>.</li>
+  <li>Dans l'app : menu <strong>Tools → Log</strong> (aperçu des dernières lignes + ouverture du dossier).</li>
+</ul>
+<figure class="inline-shot">
+  <img src="assets/img/pc-tools.png" alt="Menu Tools de MeshField sur PC : cache de tuiles, journal, réglages">
+  <figcaption>PC — menu Tools : cache de tuiles, journal événements, réglages, log</figcaption>
+</figure>
+<h3>Android</h3>
+<ul>
+  <li>Fichier : <code>files/logs/meshfield.log</code> (stockage privé de l'app), rotations
+  <code>.1</code>/<code>.2</code> (~512 Ko) ; Logcat tag <strong><code>MeshField</code></strong> :</li>
+</ul>
+<pre><code class="bat">adb logcat -s MeshField
+adb shell run-as org.meshfield.app cat files/logs/meshfield.log</code></pre>
+<ul>
+  <li>Dans l'app : menu <strong>Tools → Log</strong> (chemin + dernières lignes).</li>
+</ul>
+<div class="note ok">Les secrets (<code>psk=...</code>, mots de passe, clés privées…) sont
+<strong>masqués</strong> (<code>[redacted]</code>) sur PC et Android. Ne jamais coller une clé de
+canal dans un ticket : joindre le fichier de log tel quel. Détail :
+<a href="https://github.com/keymener/meshfield/blob/main/docs/journaux.md">docs/journaux.md</a>.</div>
+
+<h2 id="depannage">12. Dépannage</h2>
+<table>
+  <tr><th>Symptôme</th><th>Piste</th></tr>
+  <tr>
+    <td>Le PC reste en <code>why=retry</code> sans confirmation</td>
+    <td>Côté Android, chercher un <code>Drop PRIVATE_APP ch=… actif=…</code> (hash RF pris
+    comme index) ou une trame illisible ; côté PC, un <code>ACK ignoré … why=crc_mismatch</code>.</td>
+  </tr>
+  <tr>
+    <td>Âge « last heard » d'un nœud réinitialisé / badge PERDU juste après un contact</td>
+    <td>Corrigé en 1.0.2 : le snapshot radio ne doit plus écraser un <code>last_heard</code>
+    plus récent venu du port 256. Mettre à jour vers ≥ 1.0.2.</td>
+  </tr>
+  <tr>
+    <td>Émissions tactiques différées</td>
+    <td>Quota radio (cycle de service régional) : normal, l'UI et le journal
+    (<code>why=duty_hold|quota_wait</code>) l'indiquent ; reprise automatique à raison
+    d'1 paquet par tick.</td>
+  </tr>
+  <tr>
+    <td>Tuiles manquantes / placeholder sur la carte</td>
+    <td>Précharger la zone à l'avance (menu Tools → Cache) ; hors cache, le placeholder
+    est le comportement attendu en hors-ligne.</td>
+  </tr>
+  <tr>
+    <td>Liaison « connectée » mais plus rien ne passe (PC)</td>
+    <td>Watchdog de liaison muette (≥ 1.0.1) : libellé rouge + entrée au journal ; les
+    retries reprennent seuls au rétablissement. Vérifier le nœud (alimentation, portée).</td>
+  </tr>
+  <tr>
+    <td>Carte blanche au lancement (PC)</td>
+    <td>Vérifier la présence du <strong>WebView2 Runtime Evergreen</strong>.</td>
+  </tr>
+</table>
+
+<h2 id="limites">13. Limites</h2>
+<ul>
+  <li>Portée limitée par la liaison radio ; pas de garantie de bout en bout au-delà de
+  3 tentatives + digest périodique + inventaire sur divergence.</li>
+  <li>Quota radio régional : émissions potentiellement différées (voir §9).</li>
+  <li>Chiffrement = celui du canal Meshtastic (PSK sur le nœud) ; pas de chiffrement
+  applicatif des trames du port 256.</li>
+  <li>Tuiles à précharger ; hors cache, placeholder.</li>
+  <li>Pas de backend cloud, pas de compte utilisateur ; pas de sync mesh des traces
+  brutes (breadcrumbs locaux uniquement).</li>
+  <li>Le digest est une empreinte gossipée (pas un quorum mesh) : collision CRC32
+  théorique, rare.</li>
+</ul>
+
+<h2 id="references">14. Références (dépôt GitHub)</h2>
+<ul>
+  <li><a href="https://github.com/keymener/meshfield">Dépôt principal</a> — code, releases, <code>CHANGELOG.md</code></li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/docs/PROTOCOL.md">docs/PROTOCOL.md</a> — protocole binaire port 256 (référence)</li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/docs/robustesse-radio.md">docs/robustesse-radio.md</a> — robustesse des échanges radio</li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/docs/journaux.md">docs/journaux.md</a> — journaux PC / Android</li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/docs/packaging-windows.md">docs/packaging-windows.md</a> — packaging Windows</li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/docs/VERSIONING.md">docs/VERSIONING.md</a> — versionnement SemVer</li>
+  <li><a href="https://github.com/keymener/meshfield/blob/main/LICENSE">LICENSE</a> — GPL-3.0-or-later</li>
+</ul>
+
+</main>
+<footer class="site">
+  MeshField — licence GPL-3.0-or-later —
+  <a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a><br>
+  Site de présentation statique, sans suivi ni service en ligne.
+</footer>
+<script src="assets/lightbox.js" defer></script>
+</body>
+</html>

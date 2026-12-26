@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MeshField — Exchange protocol (port 256)</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="site">
+  <span class="brand">MeshField</span>
+  <nav>
+    <a href="index.html">Overview</a>
+    <a href="documentation.html">Documentation</a>
+    <a href="protocol.html" class="active">Protocol</a>
+    <a href="../protocole.html" lang="fr">Français</a>
+    <a href="https://github.com/keymener/meshfield" class="github">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>Exchange protocol — private port 256</h1>
+<p class="subtitle">Summary of the proprietary binary frames exchanged between PC and
+Android stations via the Meshtastic mesh. Full reference:
+<a href="https://github.com/keymener/meshfield/blob/main/docs/PROTOCOL.md">docs/PROTOCOL.md</a>
+in the <a href="https://github.com/keymener/meshfield">GitHub</a> repository.</p>
+
+<h2>General conventions</h2>
+<ul>
+  <li><strong>Port</strong>: <code>PRIVATE_APP</code> = <strong>256</strong>.</li>
+  <li><strong>Endianness</strong>: little-endian everywhere (Python <code>struct</code> formats
+  prefixed <code>&lt;</code>; Kotlin <code>ByteOrder.LITTLE_ENDIAN</code>).</li>
+  <li><strong>Max payload size</strong>: <strong>233 bytes</strong> (ceiling of a LoRa packet).</li>
+  <li><strong>Coordinates</strong>: decimal degrees × <strong>1e7</strong> as signed
+  <code>int32</code> (Meshtastic <code>latI</code>/<code>lonI</code> convention); valid if
+  lat ∈ [-90, 90] and lon ∈ [-180, 180].</li>
+  <li><strong>Object identifier</strong>: <code>uint16</code> (0–65535).</li>
+  <li><strong>CRC</strong>: CRC32 (zlib) of the canonical payload; inventory digests are
+  sorted <code>(code, id, crc)</code> before computation — same order on PC and Android.</li>
+  <li><strong>Optional fields at end of frame</strong> (if room allows):
+  note <code>[len u8][UTF-8 ≤ 80 B]</code>; author <code>[0x00][len u8][UTF-8 ≤ 16 B]</code>.</li>
+</ul>
+<p class="note">Reference codecs: <code>src/meshfield/tactical.py</code> (PC) and
+<code>android/.../TacticalCodec.kt</code> (Android) — <strong>any change must be made on
+both sides in the same batch</strong>.</p>
+
+<h2>Frame types (1st byte)</h2>
+<table>
+  <tr><th>Code</th><th>Name</th><th>Layout (little-endian)</th></tr>
+  <tr><td><code>0x01</code></td><td>Waypoint</td><td><code>&lt;BHiiB</code>: type u8, id u16, lat i32, lon i32, icon u8 (12 B) + note/author</td></tr>
+  <tr><td><code>0x02</code></td><td>Zone (polygon)</td><td>header <code>&lt;BHB</code> (type, id u16, vertex count u8) + count × point <code>&lt;ii</code> (8 B); 3 to 28 vertices</td></tr>
+  <tr><td><code>0x03</code></td><td>ACK</td><td><code>&lt;BBHI</code>: type, kind code u8 (1=point, 2=zone, 3=path), id u16, crc32 u32 (8 B)</td></tr>
+  <tr><td><code>0x04</code></td><td>Inventory</td><td>header <code>&lt;BB</code> (type, count) + count × <code>&lt;BHI</code> (code u8, id u16, crc u32 = 7 B); ≤ 33 entries/frame, multi-frame otherwise</td></tr>
+  <tr><td><code>0x05</code></td><td>Offer</td><td>3 B: type, sending u8, total u8</td></tr>
+  <tr><td><code>0x06</code></td><td>Path (route)</td><td>same layout as zone; 2 to 28 steps</td></tr>
+  <tr><td><code>0x07</code></td><td>Record (stored object)</td><td><code>&lt;BBBBHB16sII</code>: type, code u8, flags u8 (bit 0 = deleted), icon u8, id u16, point count u8, uuid 16 B, created_at u32, updated_at u32 + points + note/author</td></tr>
+  <tr><td><code>0x08</code></td><td>Sync request</td><td><code>&lt;BI</code>: type, since u32 (Unix timestamp; 0 = request everything)</td></tr>
+  <tr><td><code>0x09</code></td><td>Campaign</td><td>type u8 + uuid 16 B + len u8 + UTF-8 name (≤ 48 B)</td></tr>
+  <tr><td><code>0x0A</code></td><td>Node status</td><td><code>&lt;BBiiiBBBH</code>: type, flags u8, lat i32, lon i32, alt i32, sats u8, fix u8, battery u8, voltage mV u16</td></tr>
+  <tr><td><code>0x0B</code></td><td>Truth (digest)</td><td><code>&lt;BB16sHHIII</code>: type, flags u8, campaign uuid 16 B, alive u16, tomb u16, max_updated u32, set_crc u32, tomb_crc u32 (34 B)</td></tr>
+</table>
+<p><code>node_status</code> flags: <code>0x01</code> lat/lon, <code>0x02</code> altitude,
+<code>0x04</code> satellites, <code>0x08</code> fix type, <code>0x10</code> battery,
+<code>0x20</code> voltage.</p>
+
+<h2>Error handling</h2>
+<ul>
+  <li><strong>Reception</strong>: the decoders (<code>decode_payload</code> /
+  <code>inspect_payload</code> on PC, Kotlin decoders) return <code>None</code>/<code>null</code>
+  if the frame is truncated, out of range or invalid (length checks before each
+  <code>unpack</code>, count bounds, lat/lon validation, <code>struct.error</code> caught).
+  A corrupted frame is <strong>rejected without crashing</strong> and without overwriting a
+  newer state.</li>
+  <li><strong>Transmission</strong>: <code>TacticalError</code> (PC) / Kotlin equivalent raised
+  <strong>before</strong> occupying the radio channel if outgoing data is invalid
+  (out-of-range coordinates, id outside 0–65535, zone &gt; 28 vertices, payload &gt; 233 B,
+  campaign without a valid UUID…).</li>
+  <li><strong>RX idempotence</strong>: deduplication by <code>mesh_id</code>; never overwrite
+  newer proprietary data with an older standard frame.</li>
+</ul>
+
+<h2>TX pacing (anti-burst, project rule)</h2>
+<ul>
+  <li>~<strong>1 mesh packet per 5 s tick</strong>; immediate burst max
+  <code>HEAL_IMMEDIATE = 1</code>.</li>
+  <li>ACK: no resend before <code>ACK_GAP = 15 s</code>, deduplicated queue,
+  <code>wantAck=0</code> for display ACKs and <code>node_status</code> (avoids ACK/NAK storms).</li>
+  <li>Retries: <code>RETRY_AFTER = 20 s</code>, <code>MAX_ATTEMPTS = 3</code>.</li>
+  <li>Periodic inventory: <code>INVENTORY_EVERY = 180 s</code>; capped heal
+  (<code>INVENTORY_HEAL_LIMIT = 6</code>).</li>
+  <li>Node telemetry (<code>0x0A</code>): <strong>1 frame / minute</strong> via the tick.</li>
+  <li><strong>Radio quota</strong> computed from the local node's region/modem (never
+  hardcoded); if the quota refuses, the send is <strong>deferred</strong> and the UI + journal
+  say so.</li>
+</ul>
+
+<h2>Standard Meshtastic ports</h2>
+<p><code>POSITION_APP</code>, <code>TELEMETRY_APP</code>, <code>NODEINFO_APP</code> are
+<strong>received, decoded and displayed</strong> for nodes <strong>without</strong> the
+application (PC <code>radio.py</code>, Android <code>RadioClient.kt</code>). In-house
+<strong>transmission</strong> stays exclusively on private port 256.</p>
+
+<p class="note">For the detail of synchronization mechanisms (truth digest, inventory,
+offer, recovery, tombstones, LWW, quota), see
+<a href="https://github.com/keymener/meshfield/blob/main/docs/robustesse-radio.md">docs/robustesse-radio.md</a>
+and the <a href="documentation.html#sync">Synchronization section</a> of the documentation.</p>
+
+</main>
+<footer class="site">
+  MeshField — GPL-3.0-or-later license —
+  <a href="https://github.com/keymener/meshfield">github.com/keymener/meshfield</a><br>
+  Static presentation site, no tracking, no online service.
+</footer>
+<script src="../assets/lightbox.js" defer></script>
+</body>
+</html>
