@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 import uuid
@@ -175,7 +176,7 @@ from meshfield.object_map_filter import (
     visible_objects as filter_map_objects,
 )
 from meshfield.tactical import (
-    MAX_VERTICES,
+    MAX_RECORD_POINTS,
     NODE_STATUS_EVERY_S,
     TRUTH_ALIGNED,
     TRUTH_DIVERGED,
@@ -279,6 +280,10 @@ class PreloadBridge(QObject):
     finished = Signal(bool, str)
 
 
+# Plafond de replanifications d'un push truth (anti famine dans un mesh saturé).
+MAX_TRUTH_PUSH_RETRIES = 8
+
+
 class MainWindow(QMainWindow):
     def __init__(self, data_path: Path | None = None) -> None:
         super().__init__()
@@ -356,6 +361,9 @@ class MainWindow(QMainWindow):
         self._objects_table: QTableWidget | None = None
         self._fetch_label: QLabel | None = None
         self._work_channel = 0
+        self._pending_sync_req: tuple[int, int] | None = None
+        self._truth_push_retries = 0
+        self._pending_inventory_mismatch = False
         self._primary_signature = None
         self._channels_signature = None
         self._objects_dialog: QDialog | None = None
@@ -1071,6 +1079,12 @@ class MainWindow(QMainWindow):
         self._link_port = port
         self._ble_scanning = False
         self._my_id = my_id or ""
+        if self._my_id.startswith("!"):
+            # Persiste le node16 local pour le mint d'id3 hors connexion.
+            try:
+                self._store.meta_set("last_node16", str(int(self._my_id[1:], 16) & 0xFFFF))
+            except ValueError:
+                pass
         # Ne pas wipe les hearers : remap par nom à l'arrivée de la table canaux.
         # Force une réconciliation même si la session UI avait déjà une signature.
         self._channels_signature = None
@@ -1105,6 +1119,9 @@ class MainWindow(QMainWindow):
         self._foreign_offer_until = 0.0
         self._pending_truth_pull = False
         self._pending_offer = None
+        self._pending_sync_req = None
+        self._pending_inventory_mismatch = False
+        self._truth_push_retries = 0
         self._pending_campaign_announce = None
         self._pending_inventory_after_announce = False
         self._join.clear()
@@ -1160,6 +1177,9 @@ class MainWindow(QMainWindow):
         self._foreign_offer_until = 0.0
         self._pending_truth_pull = False
         self._pending_offer = None
+        self._pending_sync_req = None
+        self._pending_inventory_mismatch = False
+        self._truth_push_retries = 0
         self._pending_campaign_announce = None
         self._pending_inventory_after_announce = False
         self._join.clear()
@@ -2027,7 +2047,7 @@ class MainWindow(QMainWindow):
         follow = signature != self._primary_signature
         self._primary_signature = signature
         if follow:
-            self._work_channel = primary_index
+            self._set_work_channel(primary_index)
         self._fill_map_filter(follow_primary=follow)
         self._fill_destinations(follow_channel=follow)
 
@@ -2047,7 +2067,7 @@ class MainWindow(QMainWindow):
         self.map_filter.setCurrentIndex(0 if index < 0 else index)
         self.map_filter.blockSignals(False)
         if follow_primary:
-            self._work_channel = active_channel_index(self._channels)
+            self._set_work_channel(active_channel_index(self._channels))
         else:
             self._remember_work_channel()
         if follow_primary or (previous and self.map_filter.currentData() != previous):
@@ -2106,9 +2126,22 @@ class MainWindow(QMainWindow):
         key = self._map_filter_key()
         if key.startswith("channel:"):
             try:
-                self._work_channel = int(key.split(":", 1)[1])
+                self._set_work_channel(int(key.split(":", 1)[1]))
             except ValueError:
                 pass
+
+    def _set_work_channel(self, value: int) -> None:
+        """Canal de travail : les renvois en file suivent le canal actif.
+
+        Sans cela, des objets enregistrés sur l'ancien canal y sont renvoyés
+        indéfiniment (invisibles pour les pairs du nouveau canal, jamais
+        acquittés, file jamais vide → blocage des demandes de sync).
+        """
+        value = int(value)
+        if value == self._work_channel:
+            return
+        self._work_channel = value
+        self._sync.set_channel(value)
 
     def _fill_destinations(self, follow_channel: bool = False) -> None:
         """Destinations d'envoi = canal actif + nœuds membres (même filtre que la liste)."""
@@ -2587,7 +2620,7 @@ class MainWindow(QMainWindow):
         if item is None:
             payload = {
                 "kind": kind,
-                "objectId": self._store.next_tactical_id(kind),
+                "objectId": self._next_tactical_id(kind),
                 "icon": 0,
                 "note": "",
                 "points": points,
@@ -2665,7 +2698,7 @@ class MainWindow(QMainWindow):
             return
         sent = 0
         for latitude, longitude, icon_value in drops:
-            object_id = self._store.next_tactical_id("waypoint")
+            object_id = self._next_tactical_id("waypoint")
             if self._publish_tactical(
                 "waypoint",
                 object_id,
@@ -2689,8 +2722,8 @@ class MainWindow(QMainWindow):
         if not isinstance(points, list) or len(points) < 3:
             self.link_label.setText(t("error_zone_min_vertices"))
             return
-        if len(points) > MAX_VERTICES:
-            self.link_label.setText(t("error_zone_too_large", max=MAX_VERTICES))
+        if len(points) > MAX_RECORD_POINTS:
+            self.link_label.setText(t("error_zone_too_large", max=MAX_RECORD_POINTS))
             return
         self._open_composer("polygon", points)
 
@@ -2721,8 +2754,8 @@ class MainWindow(QMainWindow):
         if not isinstance(points, list) or len(points) < 2:
             self.link_label.setText(t("error_route_min_steps"))
             return
-        if len(points) > MAX_VERTICES:
-            self.link_label.setText(t("error_route_too_long", max=MAX_VERTICES))
+        if len(points) > MAX_RECORD_POINTS:
+            self.link_label.setText(t("error_route_too_long", max=MAX_RECORD_POINTS))
             return
         if object_id >= 0:
             current = next(
@@ -2755,11 +2788,11 @@ class MainWindow(QMainWindow):
         if kind not in ("waypoint", "polygon", "route") or not isinstance(points, list):
             self.link_label.setText(t("error_trace_unreadable"))
             return
-        if kind == "polygon" and (len(points) < 3 or len(points) > MAX_VERTICES):
-            self.link_label.setText(t("error_zone_range", max=MAX_VERTICES))
+        if kind == "polygon" and (len(points) < 3 or len(points) > MAX_RECORD_POINTS):
+            self.link_label.setText(t("error_zone_range", max=MAX_RECORD_POINTS))
             return
-        if kind == "route" and (len(points) < 2 or len(points) > MAX_VERTICES):
-            self.link_label.setText(t("error_route_range", max=MAX_VERTICES))
+        if kind == "route" and (len(points) < 2 or len(points) > MAX_RECORD_POINTS):
+            self.link_label.setText(t("error_route_range", max=MAX_RECORD_POINTS))
             return
         if kind == "waypoint" and not points:
             self.link_label.setText(t("error_point_no_coord"))
@@ -3028,7 +3061,7 @@ class MainWindow(QMainWindow):
             if node is None or node.get("latitude") is None or node.get("longitude") is None:
                 self.link_label.setText(t("hint_no_position_rally"))
             else:
-                object_id = self._store.next_tactical_id("waypoint")
+                object_id = self._next_tactical_id("waypoint")
                 self._publish_tactical(
                     "waypoint",
                     object_id,
@@ -3284,6 +3317,12 @@ class MainWindow(QMainWindow):
                     self._send_inventory(pace=True, reason="truth_pull_retry")
                     paced = "truth_pull_retry"
                     detail = "inventaire"
+            elif self._pending_inventory_mismatch:
+                # Inventaire de divergence différé (quota) : retenté dès que possible.
+                self._pending_inventory_mismatch = False
+                self._send_inventory(pace=True, reason="truth_mismatch_retry")
+                paced = "inventory_mismatch_retry"
+                detail = "inventaire divergence"
             elif self._pending_offer is not None:
                 payload, channel, why = self._pending_offer
                 if self._emit_tactical(payload, channel, reason=f"{why}_retry"):
@@ -3293,6 +3332,13 @@ class MainWindow(QMainWindow):
                 else:
                     paced = f"{why}_retry"
                     detail = "quota — reste en file"
+            elif self._pending_sync_req is not None and not self._sync.has_catchup_in_flight():
+                # Demande de sync explicite différée : traitée dès que la file se vide.
+                since, req_channel = self._pending_sync_req
+                self._pending_sync_req = None
+                self._answer_sync_req(since, req_channel)
+                paced = "sync_req_deferred"
+                detail = f"since={since}"
             elif (step := self._join.take_next(can_emit=True)) is not None:
                 if step == "announce" and self._join_payload:
                     if self._emit_tactical(self._join_payload, reason="campaign_join"):
@@ -3358,6 +3404,30 @@ class MainWindow(QMainWindow):
                 self.link_label.setText(t("notice_object_unconfirmed"))
         self._refresh_mesh_align_chip()
 
+    def _local_node16(self) -> int:
+        """node16 = numéro du nœud radio local & 0xFFFF (persistant hors connexion)."""
+        my_id = str(self._my_id or "").strip()
+        if my_id:
+            text = my_id[1:] if my_id.startswith("!") else my_id
+            try:
+                return int(text, 16) & 0xFFFF
+            except ValueError:
+                pass
+        held = self._store.meta_int("last_node16")
+        if held:
+            return held & 0xFFFF
+        node16 = random.SystemRandom().randrange(0x10000)
+        self._store.meta_set("last_node16", str(node16))
+        log.warning(
+            "Local node16 unknown → random %04x generated and persisted (last_node16)",
+            node16,
+        )
+        return node16
+
+    def _next_tactical_id(self, kind: str) -> int:
+        """Mint id3 = (node16 << 8) | compteur persistant par campagne."""
+        return self._store.next_tactical_id(kind, self._local_node16())
+
     def _publish_tactical(
         self,
         kind: str,
@@ -3367,8 +3437,8 @@ class MainWindow(QMainWindow):
         note: str = "",
         uuid_hint: str = "",
     ) -> bool:
-        if kind == "polygon" and (len(points) < 3 or len(points) > MAX_VERTICES):
-            self.link_label.setText(t("error_zone_too_large", max=MAX_VERTICES))
+        if kind == "polygon" and (len(points) < 3 or len(points) > MAX_RECORD_POINTS):
+            self.link_label.setText(t("error_zone_too_large", max=MAX_RECORD_POINTS))
             return False
         channel = self._tactical_channel()
         now = int(time.time())
@@ -3518,29 +3588,137 @@ class MainWindow(QMainWindow):
         hidden = self._store.hidden_crc(kind, object_id)
         if hidden is not None and hidden == crc and not obj.get("deleted"):
             return
-        changed = self._tactical_changed(kind, object_id, icon, points, note, author)
-        accepted = self._store.merge_remote(
-            {
-                "kind": kind,
-                "object_id": object_id,
-                "icon": icon,
-                "points": points,
-                "source_id": source,
-                "direction": "in",
-                "note": note,
-                "author": author,
-                "uuid": obj.get("uuid") or "",
-                "created_at": int(obj.get("created_at") or 0),
-                "updated_at": int(obj.get("updated_at") or 0),
-                "deleted": bool(obj.get("deleted")),
-            }
+        previous = next(
+            (
+                o
+                for o in self._store.tactical_known()
+                if o.get("kind") == kind and int(o.get("object_id") or 0) == object_id
+            ),
+            None,
         )
+        incoming_uuid = str(obj.get("uuid") or "").strip().lower()
+        merge_obj = {
+            "kind": kind,
+            "object_id": object_id,
+            "icon": icon,
+            "points": points,
+            "source_id": source,
+            "direction": "in",
+            "note": note,
+            "author": author,
+            "uuid": obj.get("uuid") or "",
+            "created_at": int(obj.get("created_at") or 0),
+            "updated_at": int(obj.get("updated_at") or 0),
+            "deleted": bool(obj.get("deleted")),
+        }
+        collision = False
+        suppress_ack = False
+        effective_id = object_id
+        if previous is not None:
+            local_uuid = str(previous.get("uuid") or "").strip().lower()
+            if local_uuid and incoming_uuid and local_uuid != incoming_uuid:
+                # Vraie collision d'id : même (kind, id3), uuid8 différents.
+                # Rejet de la fusion, pas de stockage, pas d'ACK.
+                try:
+                    collision_local_crc: int | None = self._object_crc(previous)
+                except TacticalError:
+                    collision_local_crc = None
+                log.error(
+                    "ID collision %s#%s local_uuid=%s incoming_uuid=%s "
+                    "local_author=%s incoming_author=%s local_updated=%s incoming_updated=%s "
+                    "local_crc=%s incoming_crc=%08x",
+                    kind,
+                    object_id,
+                    local_uuid or "?",
+                    incoming_uuid or "?",
+                    previous.get("author") or "?",
+                    author or "?",
+                    previous.get("updated_at"),
+                    int(obj.get("updated_at") or 0),
+                    ("%08x" % (collision_local_crc & 0xFFFFFFFF))
+                    if collision_local_crc is not None
+                    else "?",
+                    crc & 0xFFFFFFFF,
+                )
+                collision = True
+                accepted = False
+            else:
+                changed = self._tactical_changed(kind, object_id, icon, points, note, author)
+                accepted = self._store.merge_remote(merge_obj)
+        elif incoming_uuid:
+            # Pas de ligne sur (kind, id3) : chercher un « jumeau » par uuid8.
+            twin = next(
+                (
+                    o
+                    for o in self._store.tactical_known()
+                    if o.get("kind") == kind
+                    and int(o.get("object_id") or 0) != object_id
+                    and str(o.get("uuid") or "").strip().lower() == incoming_uuid
+                ),
+                None,
+            )
+            if twin is None:
+                changed = self._tactical_changed(kind, object_id, icon, points, note, author)
+                accepted = self._store.merge_remote(merge_obj)
+            else:
+                twin_id = int(twin.get("object_id") or 0)
+                target = min(twin_id, object_id)
+                if target == object_id:
+                    # L'id entrant gagne : ré-ider la ligne locale puis fusion LWW.
+                    log.warning(
+                        "Twin uuid8 %s: re-id local %s#%s → %s (min-id3 convergence)",
+                        incoming_uuid,
+                        kind,
+                        twin_id,
+                        object_id,
+                    )
+                    if self._store.reid_tactical(kind, twin_id, object_id):
+                        self._sync.drop(kind, twin_id)
+                        self._peers.wipe_truth()
+                        previous = next(
+                            (
+                                o
+                                for o in self._store.tactical_known()
+                                if o.get("kind") == kind
+                                and int(o.get("object_id") or 0) == object_id
+                            ),
+                            None,
+                        )
+                        changed = self._tactical_changed(
+                            kind, object_id, icon, points, note, author
+                        )
+                        accepted = self._store.merge_remote(merge_obj)
+                    else:
+                        changed = False
+                        accepted = False
+                        suppress_ack = True
+                else:
+                    # Notre id local gagne : fusion LWW dans la ligne existante ;
+                    # le pair convergera de lui-même via le heal. Pas d'ACK sur
+                    # l'id entrant (aucune ligne locale ne porte cet id3).
+                    log.warning(
+                        "Twin uuid8 %s: merge into local %s#%s (incoming id %s, min-id3 convergence)",
+                        incoming_uuid,
+                        kind,
+                        twin_id,
+                        object_id,
+                    )
+                    effective_id = twin_id
+                    merge_obj["object_id"] = twin_id
+                    changed = self._tactical_changed(
+                        kind, twin_id, icon, points, note, author
+                    )
+                    accepted = self._store.merge_remote(merge_obj)
+                    suppress_ack = True
+        else:
+            changed = self._tactical_changed(kind, object_id, icon, points, note, author)
+            accepted = self._store.merge_remote(merge_obj)
         if accepted:
             # Set local changé → digest collant invalidé (ne pas realign :
             # sans objets « out », mark_empty remettrait COMPLETE = faux OK).
             self._peers.wipe_truth()
         if source and accepted:
-            self._peers.note_received(source, kind, object_id, deleted=bool(obj.get("deleted")))
+            self._peers.note_received(source, kind, effective_id, deleted=bool(obj.get("deleted")))
             self._refresh_heard_columns()
         if self._fetch is not None and source:
             self._fetch.on_object(source)
@@ -3553,32 +3731,55 @@ class MainWindow(QMainWindow):
                     total=int(offer.get("total") or 0) or None,
                 )
                 self._refresh_heard_columns()
-        ack = self._acks.build_display_ack(kind, object_id, crc)
-        if ack is not None and self._link == "on":
-            try:
-                channel = int(obj.get("channel") or 0)
-            except (TypeError, ValueError):
-                channel = 0
-            # Immédiat si quota OK et file vide ; sinon 1/tic (pas de rafale).
-            if self._sync.can_emit() and not self._ack_rest:
-                if not self._emit_tactical(ack, channel, reason="ack_reply"):
+        # ACK honnête : ne confirmer que les versions réellement stockées (acceptées)
+        # ou déjà présentes à l'identique. Un refus de fusion ne doit JAMAIS être
+        # acquitté, sinon l'expéditeur croit sa version affichée et arrête de renvoyer
+        # (divergence silencieuse permanente). Les refus sont journalisés pour diagnostic.
+        local_crc = self._object_crc(previous) if previous is not None else None
+        if not accepted:
+            log.info(
+                "Fusion refusée %s#%s by=%s local_updated=%s incoming_updated=%s local_crc=%s incoming_crc=%08x",
+                kind,
+                object_id,
+                author or "?",
+                previous.get("updated_at") if previous else None,
+                int(obj.get("updated_at") or 0),
+                ("%08x" % (local_crc & 0xFFFFFFFF)) if local_crc is not None else "?",
+                crc & 0xFFFFFFFF,
+            )
+        confirm_version = (not collision and not suppress_ack) and (
+            accepted
+            or (local_crc is not None and (local_crc & 0xFFFFFFFF) == (crc & 0xFFFFFFFF))
+        )
+        if confirm_version:
+            ack = self._acks.build_display_ack(kind, object_id, crc)
+            if ack is not None and self._link == "on":
+                try:
+                    channel = int(obj.get("channel") or 0)
+                except (TypeError, ValueError):
+                    channel = 0
+                # Immédiat si quota OK et file vide ; sinon 1/tic (pas de rafale).
+                if self._sync.can_emit() and not self._ack_rest:
+                    if not self._emit_tactical(ack, channel, reason="ack_reply"):
+                        self._acks.enqueue_display_ack(ack, channel)
+                else:
                     self._acks.enqueue_display_ack(ack, channel)
-            else:
-                self._acks.enqueue_display_ack(ack, channel)
+        else:
+            log.debug("ACK non envoyé (version refusée) %s#%s", kind, object_id)
         if not accepted:
             return
         if not obj.get("deleted"):
-            self._store.lift_hidden(kind, object_id)
+            self._store.lift_hidden(kind, effective_id)
         self._push_tactical()
         word, _accord = _kind_label(kind)
         if obj.get("deleted"):
-            self.statusBar().showMessage(t("hint_object_removed_short", word=word, id=object_id))
+            self.statusBar().showMessage(t("hint_object_removed_short", word=word, id=effective_id))
             self._refresh_fetch()
             return
-        self._pulse_tactical(kind, object_id)
-        self.statusBar().showMessage(t("hint_object_received_short", word=word, id=object_id))
+        self._pulse_tactical(kind, effective_id)
+        self.statusBar().showMessage(t("hint_object_received_short", word=word, id=effective_id))
         if changed:
-            self._raise_tactical_alert(kind, object_id, source, note, author)
+            self._raise_tactical_alert(kind, effective_id, source, note, author)
         self._refresh_fetch()
 
     def _tactical_changed(
@@ -3767,17 +3968,8 @@ class MainWindow(QMainWindow):
         """Nœud riche : delta si ``remote_crc`` connu, sinon catch-up complet."""
         if not self._truth_mismatch_ready(peer, action="push"):
             return
-        # Évite de réinitialiser une file catch-up/heal déjà en cours (starvation des derniers objets).
-        if self._sync.has_outbound():
-            log.info("Truth push omis peer=%s (outbound déjà en cours)", peer or "?")
-            return
-        if time.monotonic() < float(self._foreign_offer_until):
-            log.info(
-                "Truth push omis peer=%s (offer voisin actif encore %.0fs)",
-                peer or "?",
-                max(0.0, self._foreign_offer_until - time.monotonic()),
-            )
-            return
+        # On planifie toujours : la file catch-up/heal en cours est protégée dans
+        # _run_truth_push_catchup (replanification bornée), plus de push abandonné ici.
         delay_ms = self._push_jitter_ms()
         log.info(
             "Truth push catch-up peer=%s jitter=%sms remote_crc=%08x",
@@ -3785,20 +3977,44 @@ class MainWindow(QMainWindow):
             delay_ms,
             int(remote_crc) & 0xFFFFFFFF,
         )
+        self._truth_push_retries = 0
         QTimer.singleShot(
             delay_ms,
             lambda p=peer, crc=int(remote_crc) & 0xFFFFFFFF: self._run_truth_push_catchup(p, crc),
         )
 
+    def _schedule_truth_push_retry(self, peer: str, remote_crc: int, delay_ms: int, why: str) -> None:
+        """Replanifie le push truth en cours avec un plafond d'essais (anti famine mesh saturé)."""
+        if self._truth_push_retries >= MAX_TRUTH_PUSH_RETRIES:
+            log.info("Truth push abandonné peer=%s (%s, trop d'essais)", peer or "?", why)
+            return
+        self._truth_push_retries += 1
+        log.info(
+            "Truth push replanifié peer=%s essai=%d/%d dans %.1fs (%s)",
+            peer or "?",
+            self._truth_push_retries,
+            MAX_TRUTH_PUSH_RETRIES,
+            delay_ms / 1000.0,
+            why,
+        )
+        QTimer.singleShot(
+            max(500, int(delay_ms)),
+            lambda p=peer, c=int(remote_crc) & 0xFFFFFFFF: self._run_truth_push_catchup(p, c),
+        )
+
     def _run_truth_push_catchup(self, peer: str, remote_crc: int = 0) -> None:
         if self._link != "on":
             return
-        if self._sync.has_outbound():
-            log.info("Truth push annulé peer=%s (outbound déjà en cours)", peer or "?")
+        # File catch-up/heal en cours : ne pas la réinitialiser (starvation des derniers
+        # objets) — replanification bornée au lieu d'abandonner le push.
+        if self._sync.has_catchup_in_flight():
+            self._schedule_truth_push_retry(peer, remote_crc, 15_000, "transfert en cours")
             return
         if time.monotonic() < float(self._foreign_offer_until):
-            log.info("Truth push annulé peer=%s (offer voisin pendant jitter)", peer or "?")
+            wait_ms = int((float(self._foreign_offer_until) - time.monotonic()) * 1000) + 1000
+            self._schedule_truth_push_retry(peer, remote_crc, max(1000, wait_ms), "offer voisin")
             return
+        self._truth_push_retries = 0
         packet_channel = self._tactical_channel()
         known = self._store.tactical_known()
         source = known
@@ -3861,6 +4077,11 @@ class MainWindow(QMainWindow):
     def _escalate_inventory_after_truth(self, peer: str) -> None:
         """Tailles égales mais CRC ≠ : inventaire cadencé (empreintes)."""
         if not self._truth_mismatch_ready(peer, action="inventory"):
+            return
+        if not self._sync.can_emit():
+            # Ne pas perdre la réaction de divergence sur quota : différée au prochain tic libre.
+            self._pending_inventory_mismatch = True
+            log.info("Inventaire divergence différé (quota) peer=%s", peer or "?")
             return
         self._send_inventory(pace=True, reason="truth_mismatch")
 
@@ -4531,7 +4752,7 @@ class MainWindow(QMainWindow):
         self._frames.register("truth", self._frame_truth)
 
     def _frame_truth(self, info: dict) -> None:
-        """Digest 0x0B : aligné → stop retry ; divergent → push/pull/inventaire selon tailles."""
+        """Digest 0x0F : aligné → stop retry ; divergent → push/pull/inventaire selon tailles."""
         source = str(info.get("source_id") or "")
         if source and not self._node_on_active_channel(source):
             return
@@ -4649,30 +4870,32 @@ class MainWindow(QMainWindow):
             packet_channel = int(info.get("channel") or 0)
         except (TypeError, ValueError):
             packet_channel = 0
-        if time.monotonic() < float(self._foreign_offer_until):
-            log.info(
-                "RX sync_req since=%s from=%s → omis (offer voisin actif)",
-                info.get("since"),
-                source or "?",
-            )
-            return
-        # Ne pas réécrire heal/catch en cours (sinon starvation des derniers objets).
+        since = int(info.get("since") or 0)
+        # Une demande explicite (bouton Récupérer, connect_sync) ne se jette jamais :
+        # pas de garde « offer voisin » ici (elle ne concerne que les renvois
+        # automatiques push/pull) ; si un transfert est en cours, on diffère la
+        # demande au prochain tic libre au lieu de la perdre.
         if self._sync.has_catchup_in_flight():
+            self._pending_sync_req = (since, packet_channel)
             log.info(
-                "RX sync_req since=%s from=%s → omis (catch-up/heal déjà en cours)",
-                info.get("since"),
+                "RX sync_req since=%s from=%s → différé (catch-up/heal en cours)",
+                since,
                 source or "?",
             )
             return
+        self._answer_sync_req(since, packet_channel, source)
+
+    def _answer_sync_req(self, since: int, packet_channel: int, source: str = "") -> None:
+        """Répond à une demande de sync : offer + catch-up pacé, sur le canal de la demande."""
         replies = self._sync.catch_up(
-            int(info.get("since") or 0),
+            since,
             self._store.tactical_known(),
             packet_channel,
         )
         offer = self._sync.take_offer()
         log.info(
             "RX sync_req since=%s from=%s → offer=%s immédiat=%s catch-up fileté",
-            info.get("since"),
+            since,
             source or "?",
             offer is not None,
             len(replies),
@@ -4853,9 +5076,9 @@ class MainWindow(QMainWindow):
         if len(points) < 2:
             self.link_label.setText(t("hint_trace_too_short"))
             return
-        if len(points) > MAX_VERTICES:
-            points = points[:MAX_VERTICES]
-            self.link_label.setText(t("hint_trace_truncated", max=MAX_VERTICES))
+        if len(points) > MAX_RECORD_POINTS:
+            points = points[:MAX_RECORD_POINTS]
+            self.link_label.setText(t("hint_trace_truncated", max=MAX_RECORD_POINTS))
         self._open_composer("route", points)
 
     def _mission_toggle_multi(self, on: bool) -> None:
@@ -4878,7 +5101,7 @@ class MainWindow(QMainWindow):
         if node is None or node.get("latitude") is None or node.get("longitude") is None:
             self.link_label.setText(t("hint_no_position_rally"))
             return
-        object_id = self._store.next_tactical_id("waypoint")
+        object_id = self._next_tactical_id("waypoint")
         self._publish_tactical(
             "waypoint",
             object_id,

@@ -7,7 +7,7 @@ from __future__ import annotations
 import unittest
 
 from meshfield.radio_quota import resolve_profile
-from meshfield.tactical import TacticalSync, encode_waypoint
+from meshfield.tactical import TacticalSync, encode_object
 
 
 class RadioQuotaTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class RadioQuotaTests(unittest.TestCase):
         now = [0.0]
         sync = TacticalSync(clock=lambda: now[0])
         sync.set_local_radio("EU_868", "LONG_FAST")
-        payload = encode_waypoint(1, 49.0, 2.0, 0)
+        payload = encode_object("waypoint", 1, 0, [[49.0, 2.0]], uuid_value="0000000000000001")
         sync.track("waypoint", 1, payload, 0, sent=True, now=0.0)
         sync.note_tx(now=0.0)
         self.assertEqual(sync.saturation_state(now=1.0), "deferred")

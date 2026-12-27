@@ -76,6 +76,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -168,9 +170,11 @@ private fun TacticalRoot(
     model: TacticalViewModel = viewModel(),
 ) {
     val link by model.radio.link.collectAsState()
-    var mapOpen by remember { mutableStateOf(false) }
-    var canReturnToTools by remember { mutableStateOf(false) }
-    var openToolsOnMap by remember { mutableStateOf(false) }
+    // rememberSaveable : survive à la recréation de l'activité (retour d'une autre
+    // app) — sinon retour forcé sur PairScreen même si le lien est encore Live.
+    var mapOpen by rememberSaveable { mutableStateOf(false) }
+    var canReturnToTools by rememberSaveable { mutableStateOf(false) }
+    var openToolsOnMap by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var granted by remember { mutableStateOf(hasRadioPermission(context)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -299,7 +303,16 @@ private fun PairScreen(model: TacticalViewModel, onBack: (() -> Unit)? = null) {
         }
         PairIntro()
         ToolsHelp(stringResource(R.string.pair_pick_node))
-        Text(I18n.linkLabel(link), color = Amber, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        // Pulse the link state line while a BLE scan/connection is in progress.
+        val linkBusy = link is LinkState.Scanning || link is LinkState.Connecting
+        val linkAlpha = pulseAlpha(linkBusy)
+        Text(
+            I18n.linkLabel(link),
+            color = Amber,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.graphicsLayer { alpha = linkAlpha },
+        )
         if (notice.isNotBlank()) ToolsHelp(notice)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FieldButton(
@@ -523,6 +536,7 @@ private fun TacticalMap(
                 shortName = shortName.take(8),
                 nodeId = nodeIdLabel.take(14),
                 connected = link is LinkState.Live,
+                connecting = link is LinkState.Scanning || link is LinkState.Connecting,
                 // Portrait comme paysage : pastilles compactes pour rester sur 1–2 rangées.
                 batteryText = batteryCompact,
                 channelText = channelCompact,
@@ -2432,7 +2446,7 @@ private fun PromptDialog(
                 OutlinedTextField(
                     value = idText,
                     onValueChange = {
-                        if (!prompt.lockId) idText = it.filter(Char::isDigit).take(5)
+                        if (!prompt.lockId) idText = it.filter(Char::isDigit).take(8)
                     },
                     label = { Text(stringResource(R.string.field_id)) },
                     singleLine = true,
@@ -2463,7 +2477,7 @@ private fun PromptDialog(
         confirmButton = {
             TextButton(onClick = {
                 val id = idText.toIntOrNull()
-                if (id != null && id in 0..65535) onConfirm(id, icon, note)
+                if (id != null && id in 0..TacticalCodec.MAX_OBJECT_ID) onConfirm(id, icon, note)
             }) {
                 Text(
                     stringResource(if (prompt.editing) R.string.action_save else R.string.action_emit),

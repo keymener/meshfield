@@ -182,6 +182,7 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
             """.trimIndent(),
         )
         migrateCampaignScope(db)
+        migrateIdentityV2(db)
     }
 
     private fun activeIdLocked(db: SQLiteDatabase): String {
@@ -280,6 +281,133 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
         }
     }
 
+    private data class StoredRow(
+        val campaignId: String,
+        val kind: String,
+        val oldId: Int,
+        val icon: Int,
+        val points: String,
+        val sourceId: String,
+        val direction: String,
+        val note: String,
+        val author: String,
+        val uuid: String,
+        val createdAt: Long,
+        val updatedAt: Long,
+        val deleted: Int,
+        val ts: Long,
+    )
+
+    private data class IdRow(val campaignId: String, val kind: String, val oldId: Int, val crc: Long)
+
+    private fun readIdRows(db: SQLiteDatabase, table: String): List<IdRow> {
+        val found = ArrayList<IdRow>()
+        db.rawQuery("SELECT campaign_id, kind, object_id, crc FROM $table", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                found.add(IdRow(cursor.getString(0), cursor.getString(1), cursor.getInt(2), cursor.getLong(3)))
+            }
+        }
+        return found
+    }
+
+    /**
+     * Protocol v2 identity migration (option B): every stored object is re-identified
+     * from its uuid — deterministic across devices, so an object already synced before
+     * v2 keeps the same identity on both sides — and the stored uuid shrinks to 8 bytes.
+     * Derived ids carry a low byte >= 0x80, disjoint from minted ids (counter <= 0x7F).
+     * Runs once, guarded by the app_meta flag "identity_v2_done".
+     */
+    private fun migrateIdentityV2(db: SQLiteDatabase) {
+        if (metaGetLocked(db, "identity_v2_done") == "1") return
+        val rows = ArrayList<StoredRow>()
+        db.rawQuery(
+            "SELECT campaign_id, kind, object_id, icon, points, source_id, direction, note, author, uuid, created_at, updated_at, deleted, ts FROM tactical_objects",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows.add(
+                    StoredRow(
+                        cursor.getString(0), cursor.getString(1), cursor.getInt(2), cursor.getInt(3),
+                        cursor.getString(4), cursor.getString(5), cursor.getString(6),
+                        cursor.getString(7) ?: "", cursor.getString(8) ?: "", cursor.getString(9) ?: "",
+                        cursor.getLong(10), cursor.getLong(11), cursor.getInt(12), cursor.getLong(13),
+                    ),
+                )
+            }
+        }
+        // Derive new ids; resolve local collisions deterministically (rows sorted by
+        // uuid, low byte incremented within 0x80..0xFF until unique per campaign+kind).
+        val newIdByKey = HashMap<Triple<String, String, Int>, Int>()
+        val newUuidByKey = HashMap<Triple<String, String, Int>, String>()
+        var collisions = 0
+        for ((_, scoped) in rows.groupBy { it.campaignId to it.kind }) {
+            val used = HashSet<Int>()
+            for (row in scoped.sortedBy { it.uuid }) {
+                val key = Triple(row.campaignId, row.kind, row.oldId)
+                val existing = TacticalCodec.uuid8Hex(row.uuid)
+                val uuid8 = if (existing.isNotBlank()) existing else {
+                    AppLog.w("store", "Identity migration: blank/invalid uuid on ${row.kind}#${row.oldId} — random uuid generated")
+                    TacticalCodec.newUuid8()
+                }
+                var candidate = TacticalCodec.migratedId(uuid8)
+                while (!used.add(candidate)) {
+                    collisions += 1
+                    val low = candidate and 0xFF
+                    val next = if (low >= 0xFF) 0x80 else maxOf(low + 1, 0x80)
+                    candidate = (candidate and 0xFFFF00) or next
+                }
+                newIdByKey[key] = candidate
+                newUuidByKey[key] = uuid8
+            }
+        }
+        db.beginTransaction()
+        try {
+            val acks = readIdRows(db, "tactical_ack")
+            val hidden = readIdRows(db, "tactical_hidden")
+            db.execSQL("DELETE FROM tactical_objects")
+            db.execSQL("DELETE FROM tactical_ack")
+            db.execSQL("DELETE FROM tactical_hidden")
+            db.execSQL("DELETE FROM truth_snapshots")
+            for (row in rows) {
+                val key = Triple(row.campaignId, row.kind, row.oldId)
+                val values = ContentValues().apply {
+                    put("campaign_id", row.campaignId)
+                    put("kind", row.kind)
+                    put("object_id", newIdByKey[key])
+                    put("icon", row.icon)
+                    put("points", row.points)
+                    put("source_id", row.sourceId)
+                    put("direction", row.direction)
+                    put("note", row.note)
+                    put("author", row.author)
+                    put("uuid", newUuidByKey[key])
+                    put("created_at", row.createdAt)
+                    put("updated_at", row.updatedAt)
+                    put("deleted", row.deleted)
+                    put("ts", row.ts)
+                }
+                db.insertWithOnConflict("tactical_objects", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            for ((table, idRows) in listOf("tactical_ack" to acks, "tactical_hidden" to hidden)) {
+                for (idRow in idRows) {
+                    val newId = newIdByKey[Triple(idRow.campaignId, idRow.kind, idRow.oldId)] ?: continue
+                    val values = ContentValues().apply {
+                        put("campaign_id", idRow.campaignId)
+                        put("kind", idRow.kind)
+                        put("object_id", newId)
+                        put("crc", idRow.crc)
+                    }
+                    db.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
+            setMetaLocked(db, "identity_v2_done", "1")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        AppLog.i("store", "Identity v2 migration: ${rows.size} object(s) re-identified, $collisions local collision(s) resolved")
+    }
+
     private fun activeId(): String = activeIdLocked(writableDatabase)
 
     fun upsert(item: TacticalObject) {
@@ -348,6 +476,11 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
 
     fun merge(item: TacticalObject): Boolean {
         val previous = all(true).firstOrNull { it.kind == item.kind && it.objectId == item.objectId }
+        // v2 identity check: same (kind, id) but different uuid = two distinct objects
+        // colliding on one id — never merge them (the caller logs the collision).
+        if (previous != null && previous.uuid.isNotBlank() && item.uuid.isNotBlank() && previous.uuid != item.uuid) {
+            return false
+        }
         if (previous != null && !TacticalCodec.acceptRevision(previous.updatedAt, item.updatedAt)) return false
         val created = previous?.createdAt?.takeIf { it > 0 } ?: item.createdAt
         val ident = item.uuid.ifBlank { previous?.uuid.orEmpty() }
@@ -391,7 +524,7 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
                 val update = ContentValues().apply {
                     put("deleted", 1)
                     put("direction", "out")
-                    put("uuid", current.uuid.ifBlank { java.util.UUID.randomUUID().toString() })
+                    put("uuid", current.uuid.ifBlank { TacticalCodec.newUuid8() })
                     put("created_at", if (current.createdAt > 0) current.createdAt else now)
                     put("updated_at", stamp)
                 }
@@ -526,15 +659,57 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
         return keys
     }
 
-    fun nextId(kind: String): Int {
+    /**
+     * Mint a v2 object id for the active campaign: (node16 << 8) | counter.
+     * The counter is persisted per campaign so an id is never reused after a
+     * restart or reinstall. Limit: 127 objects per device per campaign.
+     */
+    fun mintId(node16: Int): Int {
         val campaignId = activeId()
-        readableDatabase.rawQuery(
-            "SELECT MAX(object_id) FROM tactical_objects WHERE campaign_id = ? AND kind = ?",
-            arrayOf(campaignId, kind),
-        ).use { cursor ->
-            if (!cursor.moveToFirst() || cursor.isNull(0)) return 1
-            val next = cursor.getInt(0) + 1
-            return if (next > 65535) 1 else next
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val key = "idcounter_$campaignId"
+            var counter = (metaGetLocked(db, key).toIntOrNull() ?: 0) + 1
+            if (counter > 0x7F) {
+                AppLog.w("store", "Id counter exhausted for campaign $campaignId — wrapping to 1 (127 objects/device/campaign max)")
+                counter = 1
+            }
+            setMetaLocked(db, key, counter.toString())
+            db.setTransactionSuccessful()
+            return TacticalCodec.mintId(node16, counter)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Re-id a local object (deterministic convergence when the same uuid ended up
+     * stored under divergent ids). Aux tables (ack/hidden) follow the new id.
+     */
+    fun reid(kind: String, oldId: Int, newId: Int) {
+        if (oldId == newId) return
+        val campaignId = activeId()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val conflict = db.rawQuery(
+                "SELECT 1 FROM tactical_objects WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                arrayOf(campaignId, kind, newId.toString()),
+            ).use { cursor -> cursor.moveToFirst() }
+            if (conflict) {
+                AppLog.w("store", "reid aborted: $kind#$newId already exists locally")
+                return
+            }
+            for (table in listOf("tactical_objects", "tactical_ack", "tactical_hidden")) {
+                db.execSQL(
+                    "UPDATE $table SET object_id = ? WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                    arrayOf<Any?>(newId, campaignId, kind, oldId),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -980,6 +1155,14 @@ class TacticalStore(context: Context) : SQLiteOpenHelper(context, "tactique.sqli
             if (!cursor.moveToFirst()) return null
             return cursor.getString(0)
         }
+    }
+
+    private fun metaGetLocked(db: SQLiteDatabase, key: String): String {
+        db.query("app_meta", arrayOf("value"), "key = ?", arrayOf(key), null, null, null)
+            .use { cursor ->
+                if (cursor.moveToFirst()) return cursor.getString(0) ?: ""
+            }
+        return ""
     }
 
     private fun setMeta(key: String, value: String) {

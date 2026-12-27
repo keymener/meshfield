@@ -675,16 +675,16 @@ class TacticalViewModel(app: Application) : AndroidViewModel(app) {
         when (_mode.value) {
             DrawMode.Point -> placeSeriesPoint(lat, lon)
             DrawMode.Zone -> {
-                if (_draft.value.size >= TacticalCodec.MAX_VERTICES) {
-                    _hint.value = I18n.t(R.string.hint_max_vertices, TacticalCodec.MAX_VERTICES)
+                if (_draft.value.size >= TacticalCodec.MAX_RECORD_POINTS) {
+                    _hint.value = I18n.t(R.string.hint_max_vertices, TacticalCodec.MAX_RECORD_POINTS)
                 } else {
                     _draft.value = _draft.value + LatLon(lat, lon)
                     _hint.value = I18n.t(R.string.hint_vertex_count, _draft.value.size)
                 }
             }
             DrawMode.Route -> {
-                if (_draft.value.size >= TacticalCodec.MAX_VERTICES) {
-                    _hint.value = I18n.t(R.string.hint_max_steps, TacticalCodec.MAX_VERTICES)
+                if (_draft.value.size >= TacticalCodec.MAX_RECORD_POINTS) {
+                    _hint.value = I18n.t(R.string.hint_max_steps, TacticalCodec.MAX_RECORD_POINTS)
                 } else {
                     _draft.value = _draft.value + LatLon(lat, lon)
                     _routePick.value = null
@@ -700,8 +700,8 @@ class TacticalViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             DrawMode.Measure -> {
-                if (_draft.value.size >= TacticalCodec.MAX_VERTICES) {
-                    _hint.value = I18n.t(R.string.hint_max_points, TacticalCodec.MAX_VERTICES)
+                if (_draft.value.size >= TacticalCodec.MAX_RECORD_POINTS) {
+                    _hint.value = I18n.t(R.string.hint_max_points, TacticalCodec.MAX_RECORD_POINTS)
                 } else {
                     _draft.value = _draft.value + LatLon(lat, lon)
                     val dist = MissionLogic.pathDistanceLabel(_draft.value)
@@ -909,7 +909,7 @@ class TacticalViewModel(app: Application) : AndroidViewModel(app) {
             _hint.value = I18n.t(R.string.hint_trace_too_short)
             return
         }
-        val clipped = points.take(TacticalCodec.MAX_VERTICES)
+        val clipped = points.take(TacticalCodec.MAX_RECORD_POINTS)
         _prompt.value = ObjectPrompt("route", clipped, radio.nextId("route"), I18n.t(R.string.note_trace_mission))
     }
 

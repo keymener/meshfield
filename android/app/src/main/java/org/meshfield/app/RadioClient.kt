@@ -94,6 +94,8 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
     private var pendingOfferPayload: ByteArray? = null
     private var pendingOfferChannel: Int = 0
     private var pendingOfferReason: String = "offer"
+    /** Demande de sync explicite (since, canal) reçue pendant un transfert — traitée au prochain tic libre. */
+    private var pendingSyncReq: Pair<Long, Int>? = null
     /** Dernière campagne annoncée par nœud (id mesh string). */
     private val peerCampaign = HashMap<String, String>()
     /** Anti-rafale inventaire / push / pull après digest divergent (elapsedRealtime par pair). */
@@ -105,6 +107,9 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
     }
     private var pendingTruthPushPeer = ""
     private var pendingTruthPushRemoteCrc = 0L
+    private var truthPushRetries = 0
+    /** Inventaire de divergence (tailles égales, CRC ≠) différé sur quota — retenté au tic. */
+    private var pendingInventoryMismatch = false
     /** Prochain créneau télémétrie nœud (elapsedRealtime). */
     private var nextNodeStatusAt = 0L
     /** Empreinte du dernier node_status émis (skip si inchangé). */
@@ -146,7 +151,23 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         // Libellés localisés posés après I18n.init (les initialiseurs de propriétés tournent avant).
         _channels.value = listOf(RadioChannel(0, I18n.t(R.string.channel_label_primary, 0)))
         _meshAlign.value = I18n.t(R.string.mesh_align_idle) to ""
+        // Mapping pair → campagne persisté : sans lui, le filtre RX strict jetterait
+        // les objets reçus après un redémarrage (campagne pair « inconnue »).
+        prefs.getStringSet(KEY_PEER_CAMPAIGNS, emptySet())?.forEach { entry ->
+            val sep = entry.indexOf('=')
+            if (sep > 0) peerCampaign[entry.substring(0, sep)] = entry.substring(sep + 1)
+        }
         refreshCampaigns()
+    }
+
+    /** Mémorise le mapping pair → campagne en mémoire + prefs (survit au restart). */
+    private fun putPeerCampaign(nodeId: String, campaignId: String) {
+        if (nodeId.isEmpty() || campaignId.isEmpty()) return
+        peerCampaign[nodeId] = campaignId
+        val entries = prefs.getStringSet(KEY_PEER_CAMPAIGNS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        entries.removeAll { it.substringBefore('=') == nodeId }
+        entries.add("$nodeId=$campaignId")
+        prefs.edit().putStringSet(KEY_PEER_CAMPAIGNS, entries).apply()
     }
 
     /** Oui = compte pour pastille sync canal ; Non = ignoré. */
@@ -259,11 +280,17 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
 
     fun setActiveChannel(index: Int) {
         tacticalChannel = index.coerceAtLeast(0)
+        // Les renvois en file suivent le canal actif (plus de renvois sur l'ancien canal).
+        sync.remapChannel(tacticalChannel)
         main.post { refreshNodes() }
     }
 
     fun connectRemembered() {
         val address = rememberedAddress ?: return
+        // Ne pas casser un lien déjà établi ou en cours (recréation d'activité au
+        // retour d'une autre app) : connect() réinitialiserait tout l'état de sync.
+        val state = _link.value
+        if (state is LinkState.Live || state is LinkState.Connecting) return
         connect(address, prefs.getString(KEY_NAME, "").orEmpty())
     }
 
@@ -376,7 +403,23 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         manager.notify(who.hashCode() xor text.hashCode(), notification)
     }
 
-    fun nextId(kind: String): Int = store.nextId(kind)
+    /**
+     * Mint a v2 object id (node16 << 8 | counter, counter persisted per campaign).
+     * Uses the live node number when known, else the persisted last-known one,
+     * else a persisted random prefix until the first connection.
+     */
+    fun nextId(kind: String): Int = store.mintId(currentNode16())
+
+    private fun currentNode16(): Int {
+        if (selfNum != 0) return selfNum and 0xFFFF
+        var last = prefs.getInt(KEY_LAST_NODE16, 0)
+        if (last == 0) {
+            last = kotlin.random.Random.Default.nextInt(1, 0x10000)
+            prefs.edit().putInt(KEY_LAST_NODE16, last).apply()
+            AppLog.w("sync", "Node number unknown — minting ids with random prefix $last until first connection")
+        }
+        return last
+    }
 
     private fun refreshCampaigns() {
         val active = store.ensureDefaultCampaign()
@@ -746,19 +789,8 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
 
     private fun pushCatchupAfterTruth(peer: String, remoteCrc: Long = 0L) {
         if (!truthMismatchReady(peer, "push")) return
-        val now = SystemClock.elapsedRealtime()
-        // Évite de réinitialiser une file catch-up/heal déjà en cours (starvation des derniers objets).
-        if (sync.hasOutbound()) {
-            AppLog.i("sync", "Truth push omis peer=$peer (outbound déjà en cours)")
-            return
-        }
-        if (now < foreignOfferUntil) {
-            AppLog.i(
-                "sync",
-                "Truth push omis peer=$peer (offer voisin actif encore ${(foreignOfferUntil - now) / 1000}s)",
-            )
-            return
-        }
+        // On planifie toujours : la file catch-up/heal en cours est protégée dans
+        // runTruthPushCatchup (replanification bornée), plus de push abandonné ici.
         val delay = pushJitterMs()
         val crc = remoteCrc and 0xffffffffL
         AppLog.i(
@@ -767,21 +799,42 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         )
         pendingTruthPushPeer = peer
         pendingTruthPushRemoteCrc = crc
+        truthPushRetries = 0
         main.removeCallbacks(truthPushRunnable)
         main.postDelayed(truthPushRunnable, delay)
+    }
+
+    /** Replanifie le push truth en cours (peer/crc dans pendingTruthPush*) avec plafond d'essais. */
+    private fun scheduleTruthPushRetry(delayMs: Long) {
+        if (truthPushRetries >= MAX_TRUTH_PUSH_RETRIES) {
+            AppLog.i("sync", "Truth push abandonné peer=$pendingTruthPushPeer (trop d'essais)")
+            return
+        }
+        truthPushRetries += 1
+        AppLog.i(
+            "sync",
+            "Truth push replanifié peer=$pendingTruthPushPeer essai=$truthPushRetries/$MAX_TRUTH_PUSH_RETRIES dans ${delayMs / 1000}s",
+        )
+        main.removeCallbacks(truthPushRunnable)
+        main.postDelayed(truthPushRunnable, delayMs.coerceAtLeast(500))
     }
 
     private fun runTruthPushCatchup(peer: String, remoteCrc: Long = 0L) {
         if (_link.value !is LinkState.Live) return
         val now = SystemClock.elapsedRealtime()
-        if (sync.hasOutbound()) {
-            AppLog.i("sync", "Truth push annulé peer=$peer (outbound déjà en cours)")
+        // File catch-up/heal en cours : ne pas la réinitialiser (starvation des derniers
+        // objets) — replanification bornée au lieu d'abandonner le push.
+        if (sync.hasCatchupInFlight()) {
+            AppLog.i("sync", "Truth push différé peer=$peer (transfert en cours)")
+            scheduleTruthPushRetry(15_000)
             return
         }
         if (now < foreignOfferUntil) {
-            AppLog.i("sync", "Truth push annulé peer=$peer (offer voisin pendant jitter)")
+            AppLog.i("sync", "Truth push différé peer=$peer (offer voisin pendant jitter)")
+            scheduleTruthPushRetry(foreignOfferUntil - now + 1_000)
             return
         }
+        truthPushRetries = 0
         val known = store.all(true)
         var source = known
         var mode = "full"
@@ -845,6 +898,12 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
 
     private fun escalateInventoryAfterTruth(peer: String) {
         if (!truthMismatchReady(peer, "inventory")) return
+        if (!sync.canEmit(SystemClock.elapsedRealtime())) {
+            // Ne pas perdre la réaction de divergence sur quota : différée au prochain tic libre.
+            pendingInventoryMismatch = true
+            AppLog.i("sync", "Inventaire divergence différé (quota) peer=$peer")
+            return
+        }
         sendInventory(reason = "truth_mismatch", pace = true)
     }
 
@@ -1013,7 +1072,7 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         val source = previous ?: byUuid
         val ident = uuidHint.trim().ifBlank { null }
             ?: source?.uuid?.ifBlank { null }
-            ?: java.util.UUID.randomUUID().toString()
+            ?: TacticalCodec.newUuid8()
         val created = source?.createdAt?.takeIf { it > 0 } ?: now
         val item = TacticalObject(
             kind, objectId, icon, points, selfId, "out", note.trim(), myShort(),
@@ -1025,6 +1084,7 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         }
         store.upsert(item)
         tacticalChannel = channelIndex
+        sync.remapChannel(channelIndex)
         val mono = SystemClock.elapsedRealtime()
         val blocked = _link.value is LinkState.Live && !sync.canEmit(mono)
         val live = _link.value is LinkState.Live && !blocked
@@ -1121,9 +1181,11 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
             inventoryRest.clear()
             ackRest.clear()
             pendingTruthPull = false
+            pendingInventoryMismatch = false
             pendingOfferPayload = null
             pendingOfferChannel = 0
             pendingOfferReason = "offer"
+            pendingSyncReq = null
             pendingCampaignAnnounce = null
             pendingInventoryAfterAnnounce = false
             join.clear()
@@ -1165,9 +1227,16 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
                 val queuedAck = pollQueuedAck()
                 val campaignPending = queuedAck == null && pendingCampaignAnnounce != null
                 val truthPullPending = queuedAck == null && !campaignPending && pendingTruthPull
-                val offerPending = queuedAck == null && !campaignPending && !truthPullPending && pendingOfferPayload != null
+                val inventoryMismatchPending = queuedAck == null && !campaignPending && !truthPullPending && pendingInventoryMismatch
+                val offerPending = queuedAck == null && !campaignPending && !truthPullPending && !inventoryMismatchPending && pendingOfferPayload != null
+                val syncReqReady = queuedAck == null && !campaignPending && !truthPullPending && !inventoryMismatchPending && !offerPending &&
+                    pendingSyncReq != null && !sync.hasCatchupInFlight()
                 val joinStep =
-                    if (queuedAck == null && !campaignPending && !truthPullPending && !offerPending) join.takeNext(true) else null
+                    if (queuedAck == null && !campaignPending && !truthPullPending && !inventoryMismatchPending && !offerPending && !syncReqReady) {
+                        join.takeNext(true)
+                    } else {
+                        null
+                    }
                 when {
                     queuedAck != null -> {
                         emitTactical(queuedAck.first, queuedAck.second, reason = "ack_reply", urgent = true)
@@ -1197,6 +1266,11 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
                             AppLog.i("sync", "Sync tic why=truth_pull_retry · inventaire")
                         }
                     }
+                    inventoryMismatchPending -> {
+                        pendingInventoryMismatch = false
+                        sendInventory(reason = "truth_mismatch_retry", pace = true)
+                        AppLog.i("sync", "Sync tic why=inventory_mismatch_retry · inventaire")
+                    }
                     offerPending -> {
                         val payload = pendingOfferPayload!!
                         val why = pendingOfferReason
@@ -1208,6 +1282,12 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
                         } else {
                             AppLog.i("sync", "Sync tic why=${why}_retry · quota — reste en file")
                         }
+                    }
+                    syncReqReady -> {
+                        val (since, reqChannel) = pendingSyncReq!!
+                        pendingSyncReq = null
+                        answerSyncReq(since, reqChannel, now)
+                        AppLog.i("sync", "Sync tic why=sync_req_deferred since=$since")
                     }
                     joinStep == "announce" && joinPayload != null -> {
                         if (emitTactical(joinPayload!!, tacticalChannel, reason = "campaign_join")) {
@@ -1295,6 +1375,7 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
     private fun applyFrame(frame: FromRadio) {
         frame.my_info?.let { info ->
             selfNum = info.my_node_num
+            if (selfNum != 0) prefs.edit().putInt(KEY_LAST_NODE16, selfNum and 0xFFFF).apply()
             selfId = nodeIdOf(selfNum)
             main.post {
                 refreshNodes()
@@ -1719,7 +1800,7 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         // Truth concordant = pair sur la campagne active (même sans 0x09 reçu).
         if (rxPeerId.isNotEmpty() && remote.campaignId.isNotEmpty()) {
             val prev = peerCampaign[rxPeerId]
-            peerCampaign[rxPeerId] = remote.campaignId
+            putPeerCampaign(rxPeerId, remote.campaignId)
             if (prev != remote.campaignId) {
                 AppLog.i(
                     "sync",
@@ -1759,11 +1840,50 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         val author = frame.item.author.ifBlank {
             nodesByNum[from]?.shortName?.take(TacticalCodec.SHORT_MAX).orEmpty()
         }
-        val item = frame.item.copy(sourceId = nodeIdOf(from), direction = "in", author = author)
+        var item = frame.item.copy(sourceId = nodeIdOf(from), direction = "in", author = author)
         val hidden = runCatching { store.hiddenCrc(item.kind, item.objectId) }.getOrNull()
         if (hidden != null && hidden == frame.crc && !item.deleted) return
-        val previous = store.all(true).firstOrNull {
+        var previous = store.all(true).firstOrNull {
             it.kind == item.kind && it.objectId == item.objectId
+        }
+        var ackSuppressed = false
+        // v2: same uuid stored under a divergent id (migration residual) → converge
+        // deterministically on the smaller id; the peer converges via the normal heal.
+        if (previous == null && item.uuid.isNotBlank()) {
+            val twin = store.all(true).firstOrNull { it.kind == item.kind && it.uuid.isNotBlank() && it.uuid == item.uuid }
+            if (twin != null && twin.objectId != item.objectId) {
+                val target = minOf(twin.objectId, item.objectId)
+                AppLog.w(
+                    "sync",
+                    "Same uuid ${item.uuid} under divergent ids local=${twin.objectId} incoming=${item.objectId} → converge on $target",
+                )
+                if (target == item.objectId) {
+                    // Incoming id is smaller: re-id the local row onto it, then merge normally.
+                    store.reid(item.kind, twin.objectId, item.objectId)
+                    sync.drop(item.kind, twin.objectId)
+                    peers.wipeTruth()
+                } else {
+                    // Local id is smaller: merge the incoming content into the local row
+                    // (rewritten to the local id). No ACK on the incoming id — no local
+                    // row carries it; the peer converges via the normal heal.
+                    item = item.copy(objectId = target)
+                    ackSuppressed = true
+                }
+                previous = store.all(true).firstOrNull {
+                    it.kind == item.kind && it.objectId == target
+                }
+            }
+        }
+        // v2: same (kind, id) but different uuid = two distinct objects colliding on
+        // one id → never merge, never ACK (loud log for field diagnosis).
+        if (previous != null && previous.uuid.isNotBlank() && item.uuid.isNotBlank() && previous.uuid != item.uuid) {
+            AppLog.e(
+                "sync",
+                "ID collision ${item.kind}#${item.objectId} localUuid=${previous.uuid} incomingUuid=${item.uuid} " +
+                    "by=${item.author} localUpdated=${previous.updatedAt} incomingUpdated=${item.updatedAt} — rejected, no ACK",
+            )
+            fetch?.onObject(nodeIdOf(from))
+            return
         }
         val changed = previous == null ||
             previous.icon != item.icon ||
@@ -1779,15 +1899,35 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
             peers.noteReceived(nodeIdOf(from), item.kind, item.objectId, item.deleted)
             publishPeerSync()
         }
+        // ACK honnête : ne confirmer que les versions réellement stockées (acceptées)
+        // ou déjà présentes à l'identique. Un refus de fusion ne doit JAMAIS être
+        // acquitté, sinon l'expéditeur croit sa version affichée et arrête de renvoyer
+        // (divergence silencieuse permanente). Les refus sont journalisés pour diagnostic.
+        val localCrc = previous?.let {
+            runCatching { TacticalCodec.crc32(TacticalCodec.encodeStored(it)) }.getOrNull()
+        }
+        if (!accepted) {
+            AppLog.i(
+                "sync",
+                "Fusion refusée ${item.kind}#${item.objectId} by=${item.author} " +
+                    "localUpdated=${previous?.updatedAt} incomingUpdated=${item.updatedAt} " +
+                    "localCrc=${localCrc?.toString(16)} incomingCrc=${frame.crc.toString(16)}",
+            )
+        }
         fetch?.onObject(nodeIdOf(from))
-        // ACK fileté (1/tic) : confirme l'affichage sans rafale LoRa.
-        val ack = buildDisplayAck(item.kind, item.objectId, frame.crc, SystemClock.elapsedRealtime())
-        if (ack != null && _link.value is LinkState.Live) {
-            enqueueDisplayAck(ack, channel)
-        } else if (ack == null) {
-            AppLog.d("sync", "ACK omis (anti-rafale) ${item.kind}#${item.objectId}")
+        val confirmVersion = !ackSuppressed && (accepted || (localCrc != null && localCrc == frame.crc))
+        if (confirmVersion) {
+            // ACK fileté (1/tic) : confirme l'affichage sans rafale LoRa.
+            val ack = buildDisplayAck(item.kind, item.objectId, frame.crc, SystemClock.elapsedRealtime())
+            if (ack != null && _link.value is LinkState.Live) {
+                enqueueDisplayAck(ack, channel)
+            } else if (ack == null) {
+                AppLog.d("sync", "ACK omis (anti-rafale) ${item.kind}#${item.objectId}")
+            } else {
+                AppLog.w("sync", "ACK non émis : lien pas Live (${item.kind}#${item.objectId})")
+            }
         } else {
-            AppLog.w("sync", "ACK non émis : lien pas Live (${item.kind}#${item.objectId})")
+            AppLog.d("sync", "ACK non envoyé (version refusée) ${item.kind}#${item.objectId}")
         }
         if (!accepted) return
         if (!item.deleted) runCatching { store.liftHidden(item.kind, item.objectId) }
@@ -1806,7 +1946,7 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
 
     override fun onCampaign(frame: TacticalFrame.Campaign) {
         val resolved = store.upsertCampaign(frame.campaignId, frame.name)
-        peerCampaign[rxPeerId] = resolved.id
+        putPeerCampaign(rxPeerId, resolved.id)
         AppLog.i("sync", "Campagne pair $rxPeerId → ${resolved.name} (${resolved.id})")
         refreshCampaigns()
         val active = _activeCampaign.value
@@ -1838,28 +1978,25 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
         if (_link.value !is LinkState.Live) return
         val channel = rxChannel
         val now = SystemClock.elapsedRealtime()
-        if (now < foreignOfferUntil) {
-            AppLog.i("sync", "RX sync_req since=${frame.since} → omis (offer voisin actif)")
-            return
-        }
-        // Ne pas réécrire heal/catch en cours (sinon starvation des derniers objets).
+        // Une demande explicite (bouton Récupérer, connect_sync) ne se jette jamais :
+        // pas de garde « offer voisin » ici (elle ne concerne que les renvois
+        // automatiques push/pull) ; si un transfert est en cours, on diffère la
+        // demande au prochain tic libre au lieu de la perdre.
         if (sync.hasCatchupInFlight()) {
-            AppLog.i(
-                "sync",
-                "RX sync_req since=${frame.since} → omis (catch-up/heal déjà en cours)",
-            )
+            pendingSyncReq = frame.since to channel
+            AppLog.i("sync", "RX sync_req since=${frame.since} → différé (catch-up/heal en cours)")
             return
         }
-        val replies = sync.catchUp(
-            frame.since,
-            store.all(true),
-            channel,
-            now,
-        )
+        answerSyncReq(frame.since, channel, now)
+    }
+
+    /** Répond à une demande de sync : offer + catch-up pacé, sur le canal de la demande. */
+    private fun answerSyncReq(since: Long, channel: Int, now: Long) {
+        val replies = sync.catchUp(since, store.all(true), channel, now)
         val offer = sync.takeOffer()
         AppLog.i(
             "sync",
-            "RX sync_req since=${frame.since} → offer=${offer != null} " +
+            "RX sync_req since=$since → offer=${offer != null} " +
                 "immédiat=${replies.size} catch-up fileté",
         )
         if (offer != null) {
@@ -2063,6 +2200,12 @@ class RadioClient(context: Context) : TelemetryPort, AckPort, InboundFrameListen
     private companion object {
         const val KEY_ADDRESS = "address"
         const val KEY_NAME = "name"
+        /** Mapping pair → campagne (« nodeId=campaignId ») : survit à un redémarrage. */
+        const val KEY_PEER_CAMPAIGNS = "peer_campaigns"
+        /** Dernier node16 connu (mint d'identifiants v2 hors connexion). */
+        const val KEY_LAST_NODE16 = "last_node16"
+        /** Plafond de replanifications d'un push truth (anti famine dans un mesh saturé). */
+        const val MAX_TRUTH_PUSH_RETRIES = 8
         const val SERVICE = "6ba1b218-15a8-461f-9fa8-5dcae273eafd"
         const val CHANNEL_ID = "tactique"
         const val MESSAGE_CHANNEL = "messages"

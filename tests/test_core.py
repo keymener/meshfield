@@ -49,6 +49,7 @@ from meshfield.radio import (
 from meshfield.store import MessageStore
 from meshfield.tactical import (
     HEAL_GAP_S,
+    MAX_RECORD_POINTS,
     MAX_VERTICES,
     TACTICAL_PORT_NUM,
     FetchSession,
@@ -70,28 +71,27 @@ from meshfield.tactical import (
     truth_divergence_action,
     accept_revision,
     authored_inventory_match,
+    crc24,
     decode_payload,
+    derive_id3_from_uuid,
     encode_ack,
     encode_inventory,
     encode_object,
     encode_sync_req,
-    encode_route,
-    encode_polygon,
     encode_stored,
     encode_truth_digest,
     canonical_bytes,
-    encode_waypoint,
     fingerprints_crc,
     inspect_payload,
     living_fingerprints,
+    new_uuid,
     objects_absent_from_fingerprints,
     pack_fingerprint_blob,
     payload_crc,
     recovery_notice,
-    send_polygon,
-    send_waypoint,
     truth_digest_from_objects,
     unpack_fingerprint_blob,
+    uuid8_hex,
 )
 from meshfield.tiles import (
     MAX_PRELOAD_TILES,
@@ -151,13 +151,15 @@ class MessageStoreTests(unittest.TestCase):
             )
             named = next(item for item in store.tactical_objects() if item["object_id"] == 4)
             self.assertEqual(named["author"], "6tm2")
-            self.assertEqual(store.next_tactical_id("waypoint"), 5)
-            self.assertEqual(store.next_tactical_id("polygon"), 9)
+            # Mint v2 : id3 = (node16 << 8) | compteur persistant par campagne.
+            self.assertEqual(store.next_tactical_id("waypoint", 0xAB), (0xAB << 8) | 1)
+            self.assertEqual(store.next_tactical_id("polygon", 0xAB), (0xAB << 8) | 2)
             from meshfield.tactical import encode_object, payload_crc
 
             store.hide_tactical(
                 [{"kind": "waypoint", "object_id": 4, "crc": payload_crc(encode_object(
-                    "waypoint", 4, 2, [[48.2, 2.3]], "relais", "6tm2"
+                    "waypoint", 4, 2, [[48.2, 2.3]], "relais", "6tm2",
+                    uuid_value="0000000000000004",
                 ))}]
             )
             self.assertEqual(
@@ -165,7 +167,8 @@ class MessageStoreTests(unittest.TestCase):
                 [8],
             )
             self.assertEqual(store.hidden_crc("waypoint", 4), payload_crc(encode_object(
-                "waypoint", 4, 2, [[48.2, 2.3]], "relais", "6tm2"
+                "waypoint", 4, 2, [[48.2, 2.3]], "relais", "6tm2",
+                uuid_value="0000000000000004",
             )))
             store.clear_hidden()
             self.assertIsNone(store.hidden_crc("waypoint", 4))
@@ -999,15 +1002,15 @@ class RadioLogicTests(unittest.TestCase):
         self.assertNotIn("secret-clef", text)
 
     def test_tactical_roundtrip_and_private_port_stays_out_of_chat(self) -> None:
-        payload = encode_waypoint(7, 48.1, 2.2, 1)
-        self.assertEqual(len(payload), 12)
-        self.assertEqual(payload[0], 1)
+        payload = encode_object("waypoint", 7, 1, [[48.1, 2.2]], uuid_value="0000000000000007")
+        self.assertEqual(payload[0], 0x0C)  # MSG_RECORD2
+        self.assertEqual(len(payload), 24 + 8)
         self.assertEqual(decode_payload(payload).get("note"), "")
-        noted = encode_waypoint(7, 48.1, 2.2, 1, note="relais nord")
-        self.assertGreater(len(noted), 12)
+        noted = encode_object("waypoint", 7, 1, [[48.1, 2.2]], note="relais nord", uuid_value="0000000000000007")
+        self.assertGreater(len(noted), len(payload))
         self.assertEqual(decode_payload(noted)["note"], "relais nord")
         self.assertEqual(decode_payload(noted)["author"], "")
-        signed = encode_waypoint(7, 48.1, 2.2, 1, note="relais nord", author="6tm2")
+        signed = encode_object("waypoint", 7, 1, [[48.1, 2.2]], note="relais nord", author="6tm2", uuid_value="0000000000000007")
         self.assertEqual(decode_payload(signed)["author"], "6tm2")
         self.assertEqual(decode_payload(signed)["note"], "relais nord")
         self.assertEqual(payload_crc(canonical_bytes(signed)), payload_crc(signed))
@@ -1017,19 +1020,23 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(decoded["kind"], "waypoint")
         self.assertEqual(decoded["object_id"], 7)
         self.assertEqual(decoded["icon"], 1)
+        self.assertEqual(decoded["uuid"], "0000000000000007")
         self.assertAlmostEqual(decoded["points"][0][0], 48.1, places=5)
         self.assertAlmostEqual(decoded["points"][0][1], 2.2, places=5)
         points = [[48.0, 2.0], [48.1, 2.1], [48.2, 2.0]]
-        zone = decode_payload(encode_polygon(3, points))
+        zone = decode_payload(encode_object("polygon", 3, 0, points, uuid_value="0000000000000003"))
         self.assertEqual(zone["kind"], "polygon")
         self.assertEqual(len(zone["points"]), 3)
         self.assertIsNone(decode_payload(b"bonjour"))
         self.assertIsNone(decode_payload(payload[:4]))
+        # Anciens types legacy : plus décodés.
+        self.assertIsNone(decode_payload(bytes((0x01, 7, 0, 0))))
+        self.assertIsNone(decode_payload(bytes((0x07, 1, 0, 0))))
         with self.assertRaises(TacticalError):
-            encode_polygon(1, points[:2])
+            encode_object("polygon", 1, 0, points[:2], uuid_value="0000000000000001")
         with self.assertRaises(TacticalError):
-            encode_polygon(1, [[48.0, 2.0]] * (MAX_VERTICES + 1))
-        encode_polygon(1, [[48.0, 2.0], [48.1, 2.1], [48.2, 2.0]] + [[48.0, 2.2]] * (MAX_VERTICES - 3))
+            encode_object("polygon", 1, 0, [[48.0, 2.0]] * (MAX_RECORD_POINTS + 1), uuid_value="0000000000000001")
+        encode_object("polygon", 1, 0, [[48.0, 2.0], [48.1, 2.1], [48.2, 2.0]] + [[48.0, 2.2]] * (MAX_RECORD_POINTS - 3), uuid_value="0000000000000001")
 
         class Radio:
             def __init__(self) -> None:
@@ -1041,8 +1048,10 @@ class RadioLogicTests(unittest.TestCase):
 
         radio = Radio()
         marker = object()
-        send_waypoint(radio, 7, 48.1, 2.2, 1, channel=2, on_response=marker)
-        send_polygon(radio, 3, points, channel=0)
+        from meshfield.tactical import send_payload
+
+        send_payload(radio, payload, channel=2, on_response=marker)
+        send_payload(radio, encode_object("polygon", 3, 0, points, uuid_value="0000000000000003"), channel=0)
         self.assertEqual(radio.calls[0][1], TACTICAL_PORT_NUM)
         self.assertTrue(radio.calls[0][2])
         self.assertEqual(radio.calls[0][3], 2)
@@ -1089,45 +1098,64 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(len(tactical), 1)
 
     def test_route_keeps_step_order_and_rejects_a_single_step(self) -> None:
+        import struct as _struct
+
         steps = [[48.0, 2.0], [48.1, 2.1]]
-        payload = encode_route(4, steps)
-        self.assertEqual(payload.hex(), "0604000200389c1c002d3101407aab1c406f4001")
-        self.assertEqual(encode_object("route", 4, 9, steps), payload)
+        ident = "00000000000000ff"
+        payload = encode_object("route", 4, 9, steps, uuid_value=ident)
+        # RECORD2 attendu, reconstruit indépendamment depuis la spec :
+        # head "<BBBB3sB8sII" puis count×"<ii".
+        expected = _struct.pack(
+            "<BBBB3sB8sII",
+            0x0C, 3, 0, 9, (4).to_bytes(3, "little"), 2,
+            bytes.fromhex(ident), 0, 0,
+        )
+        for lat, lon in steps:
+            expected += _struct.pack("<ii", round(lat * 1e7), round(lon * 1e7))
+        self.assertEqual(payload, expected)
         decoded = decode_payload(payload)
         self.assertEqual(decoded["kind"], "route")
         self.assertEqual(decoded["object_id"], 4)
         self.assertEqual(decoded["points"], steps)
         self.assertEqual(decoded["note"], "")
-        signed = encode_route(4, steps, note="nord", author="6tm2")
+        self.assertEqual(decoded["uuid"], ident)
+        signed = encode_object("route", 4, 9, steps, note="nord", author="6tm2", uuid_value=ident)
         found = decode_payload(signed)
         self.assertEqual(found["note"], "nord")
         self.assertEqual(found["author"], "6tm2")
         self.assertEqual(payload_crc(canonical_bytes(signed)), payload_crc(signed))
         self.assertIsNone(decode_payload(payload[:-1]))
         with self.assertRaises(TacticalError):
-            encode_route(4, [[48.0, 2.0]])
+            encode_object("route", 4, 9, [[48.0, 2.0]], uuid_value=ident)
         with self.assertRaises(TacticalError):
-            encode_route(4, [[48.0, 2.0]] * (MAX_VERTICES + 1))
-        full = encode_route(1, [[48.0, 2.0 + index * 0.01] for index in range(MAX_VERTICES)])
-        self.assertEqual(len(full), 4 + MAX_VERTICES * 8)
+            encode_object("route", 4, 9, [[48.0, 2.0]] * (MAX_RECORD_POINTS + 1), uuid_value=ident)
+        full = encode_object("route", 1, 0, [[48.0, 2.0 + index * 0.01] for index in range(MAX_RECORD_POINTS)], uuid_value=ident)
+        self.assertEqual(len(full), 24 + MAX_RECORD_POINTS * 8)
         listed = inspect_payload(
             encode_inventory([{"kind": "route", "object_id": 4, "crc": payload_crc(payload)}])[0]
         )
         self.assertEqual(listed["items"][0]["kind"], "route")
+        self.assertEqual(listed["items"][0]["object_id"], 4)
+        self.assertEqual(listed["items"][0]["crc"], crc24(payload_crc(payload)))
         ack = encode_ack("route", 4, payload_crc(payload))
+        self.assertEqual(ack[0], 0x0E)  # MSG_ACK2
         self.assertEqual(ack[1], 3)
         self.assertEqual(inspect_payload(ack)["kind"], "route")
 
     def test_dated_record_stays_under_one_packet_and_keeps_the_newer_copy(self) -> None:
-        ident = "00000000-0000-4000-8000-000000000001"
+        import struct as _struct
+
+        ident = "0000000000000001"
         payload = encode_object(
             "waypoint", 4, 3, [[48.0, 2.0]], "", "", ident, 1000, 2000, False
         )
         self.assertLessEqual(len(payload), 200)
-        self.assertEqual(
-            payload.hex(),
-            "0701000304000100000000000040008000000000000001e8030000d007000000389c1c002d3101",
-        )
+        expected = _struct.pack(
+            "<BBBB3sB8sII",
+            0x0C, 1, 0, 3, (4).to_bytes(3, "little"), 1,
+            bytes.fromhex(ident), 1000, 2000,
+        ) + _struct.pack("<ii", 480000000, 20000000)
+        self.assertEqual(payload, expected)
         found = decode_payload(payload)
         self.assertEqual(found["uuid"], ident)
         self.assertEqual(found["created_at"], 1000)
@@ -1185,11 +1213,15 @@ class RadioLogicTests(unittest.TestCase):
             self.assertEqual(store.tactical_objects(), [])
             self.assertEqual(store.tactical_known()[0]["deleted"], 1)
             self.assertEqual(store.meta_int("last_sync"), 3000)
+            # Collision d'id : uuid8 différent → refus sans écriture.
+            foreign = dict(older, uuid="ffffffffffffffff", updated_at=9999)
+            self.assertFalse(store.merge_remote(foreign))
+            self.assertEqual(store.tactical_known()[0]["uuid"], ident)
 
     def test_tactical_sync_confirms_display_and_heals_gaps(self) -> None:
         now = [0.0]
         sync = TacticalSync(clock=lambda: now[0])
-        payload = encode_waypoint(7, 48.1, 2.2, 1)
+        payload = encode_object("waypoint", 7, 1, [[48.1, 2.2]], uuid_value="0000000000000007")
         crc = payload_crc(payload)
         sync.track("waypoint", 7, payload, 1, sent=True)
         self.assertEqual(sync.status("waypoint", 7), "pending")
@@ -1209,18 +1241,19 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(other.ack_reject_reason("waypoint", 99, 1), "unknown_object")
 
         ack = encode_ack("waypoint", 7, crc)
-        self.assertEqual(ack[0], 3)
+        self.assertEqual(ack[0], 0x0E)  # MSG_ACK2
         self.assertEqual(ack[1], 1)
-        self.assertEqual(int.from_bytes(ack[2:4], "little"), 7)
-        self.assertEqual(int.from_bytes(ack[4:8], "little"), crc)
+        self.assertEqual(int.from_bytes(ack[2:5], "little"), 7)
+        self.assertEqual(int.from_bytes(ack[5:9], "little"), crc)
         seen = inspect_payload(ack)
         self.assertEqual(seen["frame"], "ack")
         self.assertEqual(seen["crc"], crc)
         self.assertIsNone(decode_payload(ack))
-        self.assertEqual(encode_inventory([]), [bytes((4, 0))])
+        self.assertEqual(encode_inventory([]), [bytes((0x0D, 0x00))])
         listed = inspect_payload(encode_inventory([{"kind": "waypoint", "object_id": 7, "crc": crc}])[0])
         self.assertEqual(listed["items"][0]["object_id"], 7)
-        self.assertEqual(listed["items"][0]["crc"], crc)
+        # L'inventaire wire porte un crc24 tronqué.
+        self.assertEqual(listed["items"][0]["crc"], crc24(crc))
 
         campaign = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         living = {
@@ -1229,7 +1262,7 @@ class RadioLogicTests(unittest.TestCase):
             "icon": 1,
             "points": [[48.1, 2.2]],
             "direction": "out",
-            "uuid": "11111111-2222-3333-4444-555555555555",
+            "uuid": "1111111122223333",
             "created_at": 100,
             "updated_at": 200,
             "deleted": False,
@@ -1243,7 +1276,7 @@ class RadioLogicTests(unittest.TestCase):
             "crc": payload_crc(encode_stored(living)),
         }]))
         truth_frame = encode_truth_digest(digest)
-        self.assertEqual(truth_frame[0], 0x0B)
+        self.assertEqual(truth_frame[0], 0x0F)  # MSG_TRUTH2
         self.assertEqual(len(truth_frame), 34)
         seen_truth = inspect_payload(truth_frame)
         self.assertEqual(seen_truth["frame"], "truth")
@@ -1251,7 +1284,7 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(seen_truth["set_crc"], digest["set_crc"])
         other_obj = dict(living)
         other_obj["object_id"] = 8
-        other_obj["uuid"] = "11111111-2222-3333-4444-555555555556"
+        other_obj["uuid"] = "1111111122223334"
         other_digest = truth_digest_from_objects(campaign, [living, other_obj])
         self.assertNotEqual(other_digest["set_crc"], digest["set_crc"])
         book = PeerSyncBook()
@@ -1320,7 +1353,7 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual([g["object_id"] for g in gap], [8])
         self.assertEqual(objects_absent_from_fingerprints([living], fps), [])
         pending_sync = TacticalSync(clock=lambda: 0.0)
-        wp = encode_waypoint(1, 48.0, 2.0, 0)
+        wp = encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="0000000000000001")
         pending_sync.track("waypoint", 1, wp, 0, sent=True)
         self.assertEqual(pending_sync.confirm_all_pending(), 1)
         self.assertEqual(pending_sync.status("waypoint", 1), "displayed")
@@ -1332,12 +1365,14 @@ class RadioLogicTests(unittest.TestCase):
             "icon": 1,
             "points": [[48.1, 2.2]],
             "direction": "out",
+            "uuid": "0000000000000007",
         }
         other = TacticalSync(clock=lambda: now[0])
         resend, confirmed = other.missing([], [local])
         self.assertEqual(resend[0][0], payload)
         self.assertEqual(confirmed, [])
-        resend, confirmed = other.missing([{"kind": "waypoint", "object_id": 7, "crc": crc}], [local])
+        # Inventaire distant : crc24 (tronqué) comparé au crc32 local.
+        resend, confirmed = other.missing([{"kind": "waypoint", "object_id": 7, "crc": crc24(crc)}], [local])
         self.assertEqual(resend, [])
         self.assertEqual(confirmed, [("waypoint", 7)])
         self.assertEqual(other.status("waypoint", 7), "displayed")
@@ -1387,6 +1422,7 @@ class RadioLogicTests(unittest.TestCase):
                 "points": [[48.0, 2.0]],
                 "direction": "out",
                 "author": "6tm2",
+                "uuid": f"{index:016x}",
             }
             for index in range(1, 9)
         ]
@@ -1413,8 +1449,8 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(second[2], 8)
         held = []
         for index in range(1, 9):
-            raw = encode_object("waypoint", index, 0, [[48.0, 2.0]], "", "6tm2")
-            held.append({"kind": "waypoint", "object_id": index, "crc": payload_crc(raw)})
+            raw = encode_object("waypoint", index, 0, [[48.0, 2.0]], "", "6tm2", uuid_value=f"{index:016x}")
+            held.append({"kind": "waypoint", "object_id": index, "crc": crc24(payload_crc(raw))})
         done, _confirmed = paced.missing(held, crowd, now=30)
         self.assertEqual(done, [])
         quiet = paced.take_offer()
@@ -1434,7 +1470,7 @@ class RadioLogicTests(unittest.TestCase):
             "points": [[48.0, 2.0]],
             "direction": "out",
             "deleted": False,
-            "uuid": "a" * 32,
+            "uuid": "a" * 16,
             "created_at": 1,
             "updated_at": 50,
         }
@@ -1445,7 +1481,7 @@ class RadioLogicTests(unittest.TestCase):
             "points": [[48.0, 2.0], [48.1, 2.1], [48.0, 2.1]],
             "direction": "out",
             "deleted": True,
-            "uuid": "b" * 32,
+            "uuid": "b" * 16,
             "created_at": 1,
             "updated_at": 50,
         }
@@ -1511,13 +1547,14 @@ class RadioLogicTests(unittest.TestCase):
             "note": "",
             "author": "moi",
             "direction": "out",
-            "uuid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "uuid": "aaaaaaaaaaaaaaaa",
             "created_at": 1,
             "updated_at": 1,
             "deleted": 0,
         }
         payload = encode_stored(out)
-        full = [{"kind": "waypoint", "object_id": 7, "crc": payload_crc(payload)}]
+        # Inventaire distant = crc24 tronqué.
+        full = [{"kind": "waypoint", "object_id": 7, "crc": crc24(payload_crc(payload))}]
         status, matched, authored, keys = authored_inventory_match(full, [out])
         self.assertEqual(status, SYNC_COMPLETE)
         self.assertEqual((matched, authored), (1, 1))
@@ -1628,7 +1665,7 @@ class RadioLogicTests(unittest.TestCase):
                 "note": "",
                 "author": "moi",
                 "direction": "out",
-                "uuid": f"{object_id:032x}",
+                "uuid": f"{object_id:016x}",
                 "created_at": 1,
                 "updated_at": 1,
                 "deleted": 0,
@@ -1644,7 +1681,7 @@ class RadioLogicTests(unittest.TestCase):
         only_first = [{
             "kind": "waypoint",
             "object_id": 7,
-            "crc": payload_crc(encode_stored(first)),
+            "crc": crc24(payload_crc(encode_stored(first))),
         }]
         book.note_inventory("!p", only_first, local)
         self.assertEqual(book.counts("!p"), (2, 2))
@@ -1657,7 +1694,7 @@ class RadioLogicTests(unittest.TestCase):
         only_second = [{
             "kind": "waypoint",
             "object_id": 8,
-            "crc": payload_crc(encode_stored(second)),
+            "crc": crc24(payload_crc(encode_stored(second))),
         }]
         other.note_inventory("!q", only_second, local)
         self.assertEqual(other.counts("!q"), (2, 2))
@@ -1753,7 +1790,7 @@ class RadioLogicTests(unittest.TestCase):
 
         self.assertEqual(packet_source_id({"fromId": "!abcd1234"}), "!abcd1234")
         self.assertEqual(packet_source_id({"from": 0xABCD1234}), "!abcd1234")
-        payload = encode_waypoint(3, 48.0, 2.0, 1)
+        payload = encode_object("waypoint", 3, 1, [[48.0, 2.0]], uuid_value="0000000000000003")
         crc = payload_crc(payload)
         sync = TacticalSync()
         sync.track("waypoint", 3, payload, 0, sent=True)
@@ -1766,7 +1803,7 @@ class RadioLogicTests(unittest.TestCase):
     def test_clear_outbound_does_not_raise(self) -> None:
         """Bascule campagne appelle clear_outbound — ne doit pas planter sur _moment."""
         sync = TacticalSync(clock=lambda: 100.0)
-        payload = encode_waypoint(1, 48.0, 2.0, 0)
+        payload = encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="0000000000000001")
         sync.track("waypoint", 1, payload, 0, sent=True)
         sync.clear_outbound()
         self.assertFalse(sync.has_outbound())
@@ -1776,7 +1813,7 @@ class RadioLogicTests(unittest.TestCase):
     def test_catchup_in_flight_ignores_pending_only(self) -> None:
         """Pending ACK seul ≠ catch-up ; heal/catch oui (anti-reset sync_req)."""
         sync = TacticalSync(clock=lambda: 0.0)
-        a = encode_waypoint(1, 48.0, 2.0, 0)
+        a = encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="0000000000000001")
         sync.track("waypoint", 1, a, 0, sent=True, now=0.0)
         self.assertTrue(sync.has_outbound())
         self.assertFalse(sync.has_catchup_in_flight())
@@ -1789,7 +1826,7 @@ class RadioLogicTests(unittest.TestCase):
                 "points": [[48.0 + n * 0.01, 2.0]],
                 "note": "",
                 "author": "",
-                "uuid": f"00000000-0000-4000-8000-{n:012d}",
+                "uuid": f"{n:016x}",
                 "created_at": 1000 + n,
                 "updated_at": 2000 + n,
                 "deleted": 0,
@@ -1803,8 +1840,8 @@ class RadioLogicTests(unittest.TestCase):
     def test_nudge_unacked_makes_pending_due_without_burst(self) -> None:
         """Voisin vivant : nudge rend dus les non-ACK ; due(limit=1) = 1 paquet/appel."""
         sync = TacticalSync(clock=lambda: 0.0)
-        a = encode_waypoint(1, 48.0, 2.0, 0)
-        b = encode_waypoint(2, 48.1, 2.1, 0)
+        a = encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="0000000000000001")
+        b = encode_object("waypoint", 2, 0, [[48.1, 2.1]], uuid_value="0000000000000002")
         sync.track("waypoint", 1, a, 0, sent=True, now=0.0)
         sync.track("waypoint", 2, b, 0, sent=True, now=0.0)
         # Encore dans la fenêtre RETRY : rien de dû.
@@ -1824,7 +1861,7 @@ class RadioLogicTests(unittest.TestCase):
         sync = TacticalSync(clock=lambda: now[0])
         sync.set_local_radio("EU_868", "LONG_FAST")
         hold = sync.radio_profile().duty_hold_s
-        payload = encode_waypoint(6, 49.2, 2.2, 0)
+        payload = encode_object("waypoint", 6, 0, [[49.2, 2.2]], uuid_value="0000000000000006")
         sync.track("waypoint", 6, payload, 0, sent=True, now=0.0)
         sync.arm_inventory(0, now=0.0)
         local = {
@@ -1833,6 +1870,7 @@ class RadioLogicTests(unittest.TestCase):
             "icon": 0,
             "points": [[49.2, 2.2]],
             "direction": "out",
+            "uuid": "0000000000000007",
         }
         resend, _ = sync.missing([], [local], now=10.0)
         self.assertEqual(len(resend), 1)
@@ -1872,6 +1910,7 @@ class RadioLogicTests(unittest.TestCase):
                 "points": [[48.0, 2.0]],
                 "direction": "out",
                 "author": "6tm2",
+                "uuid": f"{index:016x}",
             }
             for index in range(1, 5)
         ]
@@ -1882,7 +1921,7 @@ class RadioLogicTests(unittest.TestCase):
         self.assertEqual(len(sync.heal_due(now=HEAL_GAP_S, limit=1)), 1)
 
         deferred = TacticalSync(clock=lambda: 0.0)
-        payload = encode_waypoint(42, 48.0, 2.0, 0)
+        payload = encode_object("waypoint", 42, 0, [[48.0, 2.0]], uuid_value="000000000000002a")
         deferred.defer_heal([(payload, 1)], now=0.0)
         batch = deferred.heal_due(now=0.0, limit=1)
         self.assertEqual(len(batch), 1)
@@ -2257,7 +2296,7 @@ class RadioLogicTests(unittest.TestCase):
             store.ensure_default_campaign()
             store.upsert_tactical(
                 "waypoint", 1, 0, [[48.0, 2.0]], "!me", "out",
-                uuid_value="11111111-2222-3333-4444-555555555551",
+                uuid_value="1111111122223331",
                 created_at=100, updated_at=100,
             )
             known = store.tactical_known()
@@ -2267,7 +2306,7 @@ class RadioLogicTests(unittest.TestCase):
             )
             store.upsert_tactical(
                 "waypoint", 2, 0, [[48.1, 2.1]], "!me", "out",
-                uuid_value="11111111-2222-3333-4444-555555555552",
+                uuid_value="1111111122223332",
                 created_at=200, updated_at=200,
             )
             after = store.tactical_known()
@@ -2306,12 +2345,10 @@ class RadioLogicTests(unittest.TestCase):
             def close(self):
                 pass
 
-        from meshfield.tactical import encode_waypoint
-
         fake = Fake()
         worker = RadioWorker(interface_factory=lambda mode, port: fake)
         worker.open_port("COM9")
-        payload = encode_waypoint(35, 48.1, 2.2, 1)
+        payload = encode_object("waypoint", 35, 1, [[48.1, 2.2]], uuid_value="0000000000000023")
         deliveries = []
         worker.delivery.connect(deliveries.append)
         worker.send_tactical({"payload": payload, "channel": 0, "reason": "publish"})

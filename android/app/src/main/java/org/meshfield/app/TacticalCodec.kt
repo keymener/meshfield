@@ -9,49 +9,52 @@ import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
 /**
- * Même trame que le poste PC (`tactical.py`) : petit-boutiste, port privé 256.
- * Point : 12 octets. Zone : 4 octets puis 8 octets par sommet, 28 sommets maximum.
+ * Same frames as the PC post (`tactical.py`): little-endian, private port 256.
+ * Protocol v2 (option B): object identity is a 24-bit id (node16 << 8 | counter
+ * for new objects, uuid-derived with low byte >= 0x80 for migrated ones) and the
+ * wire uuid is 8 bytes (16 hex chars). Frame type bytes changed vs v1 so old
+ * peers ignore v2 frames instead of misparsing them.
  */
 object TacticalCodec {
     const val PORT: Int = 256
-    const val WAYPOINT: Int = 0x01
-    const val POLYGON: Int = 0x02
-    const val ACK: Int = 0x03
-    const val INVENTORY: Int = 0x04
+    const val ACK: Int = 0x0E
+    const val INVENTORY: Int = 0x0D
     const val OFFER: Int = 0x05
-    const val ROUTE: Int = 0x06
-    const val RECORD: Int = 0x07
+    const val RECORD: Int = 0x0C
     const val SYNC: Int = 0x08
     const val CAMPAIGN: Int = 0x09
-    /** GPS + batterie du nœud (1 trame / minute, via le tic ~5 s). */
+    /** GPS + battery of the local node (1 frame / minute, via the ~5 s tick). */
     const val NODE_STATUS: Int = 0x0A
-    /** Digest d'inventaire campagne (probe avant inventaire multi-trames). */
-    const val TRUTH: Int = 0x0B
+    /** Campaign inventory digest (probe before rich push/pull). */
+    const val TRUTH: Int = 0x0F
     const val DATA_PAYLOAD_LEN: Int = 233
+    /** Object id range: 24-bit (v2 identity). UI dialogs must accept the full range. */
+    const val MAX_OBJECT_ID: Int = 0xFFFFFF
     const val CAMPAIGN_NAME_MAX: Int = 48
     const val DEFAULT_CAMPAIGN_NAME: String = SyncCodes.CAMPAIGN_DEFAULT
-    const val MAX_VERTICES: Int = (DATA_PAYLOAD_LEN - 4) / 8
-    const val MAX_RECORD_POINTS: Int = (DATA_PAYLOAD_LEN - 31) / 8
+    /** v2 record head: type(1) kind(1) deleted(1) icon(1) id3(3) count(1) uuid8(8) created(4) updated(4). */
+    const val RECORD_HEAD_SIZE: Int = 24
+    const val MAX_RECORD_POINTS: Int = (DATA_PAYLOAD_LEN - RECORD_HEAD_SIZE) / 8
     const val MAX_INVENTORY: Int = (DATA_PAYLOAD_LEN - 2) / 7
     const val RETRY_AFTER_MS: Long = 20_000
     const val MAX_ATTEMPTS: Int = 3
     const val INVENTORY_EVERY_MS: Long = 180_000
     const val ACK_GAP_MS: Long = 15_000
     const val INVENTORY_HEAL_LIMIT: Int = 6
-    /** Rafale immédiate max (heal / catch-up / inventaire) ; le tic ~5 s envoie la suite. */
+    /** Immediate burst max (heal / catch-up / inventory); the ~5 s tick sends the rest. */
     const val HEAL_IMMEDIATE: Int = 1
     const val HEAL_GAP_MS: Long = 15_000
     const val RESEND_COOLDOWN_MS: Long = 60_000
-    /** Anti-rafale inventaire / push / pull après digest divergent. */
+    /** Anti-burst inventory / push / pull after diverging digest. */
     const val TRUTH_MISMATCH_COOLDOWN_MS: Long = 60_000
-    /** Offer voisin → s'abstenir de push catch-up. */
+    /** Neighbour offer → abstain from catch-up push. */
     const val TRUTH_FOREIGN_OFFER_SUPPRESS_MS: Long = 45_000
-    /** Jitter max avant push riche (anti A+B simultanés). */
+    /** Max jitter before rich push (anti A+B simultaneous). */
     const val TRUTH_PUSH_JITTER_MS: Long = 5_000
-    /** Historique d'empreintes vivantes par set_crc (delta anti-entropy). */
+    /** Living fingerprint history per set_crc (delta anti-entropy). */
     const val TRUTH_SNAPSHOT_MAX: Int = 32
 
-    /** push = riche delta/full ; pull = pauvre inventaire ; inventory = tailles égales. */
+    /** push = rich delta/full; pull = poor inventory; inventory = equal sizes. */
     fun truthDivergenceAction(localAlive: Int, remoteAlive: Int): String {
         val localN = localAlive.coerceAtLeast(0)
         val remoteN = remoteAlive.coerceAtLeast(0)
@@ -65,9 +68,9 @@ object TacticalCodec {
     const val FETCH_DEADLINE_MS: Long = 90_000
     const val FLAG_TRUTH_TOMB: Int = 0x01
     const val TRUTH_SIZE: Int = 34
-    /** Repli hold si profil local pas encore lu (région/modem inconnus). */
+    /** Fallback hold if local profile not read yet (region/modem unknown). */
     val DUTY_CYCLE_HOLD_MS: Long get() = RadioQuota.DEFAULT.dutyHoldMs
-    /** Intervalle cible pour la diffusion télémétrie nœud (canal actif). */
+    /** Target interval for node telemetry broadcast (active channel). */
     const val NODE_STATUS_EVERY_MS: Long = 60_000
     const val NOTE_MAX: Int = 80
     const val SHORT_MAX: Int = 4
@@ -80,77 +83,53 @@ object TacticalCodec {
     const val FLAG_VOLTAGE: Int = 0x20
     const val NODE_STATUS_SIZE: Int = 19
 
-    /** [key] = code canonique (clé de ressource i18n) ; l'UI réceptrice traduit, le message reste pour les logs. */
+    /** [key] = canonical code (i18n resource key); the receiving UI translates, the message stays for logs. */
     class TacticalError(message: String, val key: String = "") : IllegalArgumentException(message)
 
     fun degToI(value: Double): Int = (value * 1e7).roundToInt()
 
     fun iToDeg(value: Int): Double = value / 1e7
 
-    fun encodeWaypoint(
-        objectId: Int,
-        lat: Double,
-        lon: Double,
-        icon: Int,
-        note: String = "",
-        author: String = "",
-    ): ByteArray {
-        val (latitude, longitude) = checkedPair(lat, lon)
-        val symbol = icon
-        if (symbol !in 0..255) throw TacticalError("icône hors plage", "icon_range")
-        val body = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put(WAYPOINT.toByte())
-            putShort(checkedId(objectId).toShort())
-            putInt(degToI(latitude))
-            putInt(degToI(longitude))
-            put(symbol.toByte())
-        }.array()
-        return withAuthor(withNote(body, note), author)
-    }
-
-    fun encodePolygon(objectId: Int, points: List<LatLon>, note: String = "", author: String = ""): ByteArray {
-        if (points.size < 3) throw TacticalError("une zone a besoin d'au moins 3 sommets", "zone_min_vertices")
-        if (points.size > MAX_VERTICES) {
-            throw TacticalError("zone trop grande ($MAX_VERTICES sommets maximum)", "zone_too_large")
-        }
-        val body = ByteBuffer.allocate(4 + points.size * 8).order(ByteOrder.LITTLE_ENDIAN)
-        body.put(POLYGON.toByte())
-        body.putShort(checkedId(objectId).toShort())
-        body.put(points.size.toByte())
-        for (point in points) {
-            val (latitude, longitude) = checkedPair(point.lat, point.lon)
-            body.putInt(degToI(latitude))
-            body.putInt(degToI(longitude))
-        }
-        val bytes = body.array()
-        if (bytes.size > DATA_PAYLOAD_LEN) throw TacticalError("zone trop grande pour un paquet LoRa", "zone_payload")
-        return withAuthor(withNote(bytes, note), author)
-    }
-
-    fun encodeRoute(objectId: Int, points: List<LatLon>, note: String = "", author: String = ""): ByteArray {
-        if (points.size < 2) throw TacticalError("un cheminement a besoin d'au moins 2 étapes", "route_min_steps")
-        if (points.size > MAX_VERTICES) {
-            throw TacticalError("cheminement trop long ($MAX_VERTICES étapes maximum)", "route_too_long")
-        }
-        val body = ByteBuffer.allocate(4 + points.size * 8).order(ByteOrder.LITTLE_ENDIAN)
-        body.put(ROUTE.toByte())
-        body.putShort(checkedId(objectId).toShort())
-        body.put(points.size.toByte())
-        for (point in points) {
-            val (latitude, longitude) = checkedPair(point.lat, point.lon)
-            body.putInt(degToI(latitude))
-            body.putInt(degToI(longitude))
-        }
-        val bytes = body.array()
-        if (bytes.size > DATA_PAYLOAD_LEN) throw TacticalError("cheminement trop long pour un paquet LoRa", "route_payload")
-        return withAuthor(withNote(bytes, note), author)
-    }
-
     fun crc32(bytes: ByteArray): Long {
         val crc = CRC32()
         crc.update(bytes)
         return crc.value
     }
+
+    /** Inventory frames carry only 24 bits of the crc32 (drop the low byte). */
+    fun crc24(crc: Long): Long = (crc ushr 8) and 0xFFFFFFL
+
+    /**
+     * Mint a v2 object id: (node16 << 8) | counter. Counter range 1..0x7F is
+     * enforced by the store; the low byte stays < 0x80 so minted ids never
+     * collide with uuid-derived (migrated) ids whose low byte is >= 0x80.
+     */
+    fun mintId(node16: Int, counter: Int): Int = ((node16 and 0xFFFF) shl 8) or (counter and 0x7F)
+
+    /**
+     * Derive the v2 id of a pre-v2 object from its full uuid: first 3 bytes,
+     * low byte forced >= 0x80 (marks the derived space, disjoint from minted ids).
+     * Deterministic: the same uuid yields the same id on every device.
+     */
+    fun migratedId(uuid: String): Int {
+        val hex = uuid.replace("-", "").lowercase()
+        if (hex.length < 6) throw TacticalError("identifiant uuid illisible", "uuid_unreadable")
+        val b0 = hex.substring(0, 2).toInt(16)
+        val b1 = hex.substring(2, 4).toInt(16)
+        val b2 = hex.substring(4, 6).toInt(16) or 0x80
+        return (b0 shl 16) or (b1 shl 8) or b2
+    }
+
+    /** Normalize any stored uuid (v1 36-char or v2 16-hex) to the 16-hex wire form; "" if invalid. */
+    fun uuid8Hex(uuid: String): String {
+        val hex = uuid.trim().lowercase().replace("-", "")
+        if (hex.length < 16) return ""
+        if (hex.any { it !in '0'..'9' && it !in 'a'..'f' }) return ""
+        return hex.take(16)
+    }
+
+    /** Random 8-byte uuid (16 hex chars) for newly created objects. */
+    fun newUuid8(): String = UUID.randomUUID().toString().replace("-", "").take(16)
 
     fun acceptRevision(localUpdated: Long, incomingUpdated: Long): Boolean {
         if (incomingUpdated == 0L) return localUpdated == 0L
@@ -266,29 +245,8 @@ object TacticalCodec {
         return UUID(buffer.long, buffer.long).toString()
     }
 
-    fun encodeObject(
-        kind: String,
-        objectId: Int,
-        icon: Int,
-        points: List<LatLon>,
-        note: String = "",
-        author: String = "",
-        uuid: String = "",
-        createdAt: Long = 0,
-        updatedAt: Long = 0,
-        deleted: Boolean = false,
-    ): ByteArray {
-        if (uuid.isNotBlank() || deleted || createdAt != 0L || updatedAt != 0L) {
-            return encodeRecord(kind, objectId, icon, points, note, author, uuid, createdAt, updatedAt, deleted)
-        }
-        if (kind == "polygon") return encodePolygon(objectId, points, note, author)
-        if (kind == "route") return encodeRoute(objectId, points, note, author)
-        val point = points.firstOrNull() ?: throw TacticalError("point sans coordonnée", "point_no_coord")
-        return encodeWaypoint(objectId, point.lat, point.lon, icon, note, author)
-    }
-
     fun encodeStored(item: TacticalObject): ByteArray {
-        return encodeObject(
+        return encodeRecord(
             item.kind,
             item.objectId,
             item.icon,
@@ -324,17 +282,17 @@ object TacticalCodec {
         if (vertices.size > MAX_RECORD_POINTS) {
             throw TacticalError("trop de points pour un paquet ($MAX_RECORD_POINTS maximum)", "too_many_points")
         }
-        val head = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
+        val head = ByteBuffer.allocate(RECORD_HEAD_SIZE).order(ByteOrder.LITTLE_ENDIAN)
         head.put(RECORD.toByte())
         head.put(kindCode(kind).toByte())
         head.put(if (deleted) 1 else 0)
         head.put((icon and 0xFF).toByte())
-        head.putShort(checkedId(objectId).toShort())
+        head.putId3(checkedId(objectId))
         head.put(vertices.size.toByte())
-        head.put(uuidBytes(uuid))
+        head.put(uuid8Bytes(uuid))
         head.putInt(createdAt.toInt())
         head.putInt(updatedAt.toInt())
-        val body = ByteBuffer.allocate(31 + vertices.size * 8).order(ByteOrder.LITTLE_ENDIAN)
+        val body = ByteBuffer.allocate(RECORD_HEAD_SIZE + vertices.size * 8).order(ByteOrder.LITTLE_ENDIAN)
         body.put(head.array())
         for (point in vertices) {
             val (lat, lon) = checkedPair(point.lat, point.lon)
@@ -350,10 +308,10 @@ object TacticalCodec {
     }
 
     fun encodeAck(kind: String, objectId: Int, crc: Long): ByteArray {
-        val body = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        val body = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
         body.put(ACK.toByte())
         body.put(kindCode(kind).toByte())
-        body.putShort(checkedId(objectId).toShort())
+        body.putId3(checkedId(objectId))
         body.putInt((crc and 0xffffffffL).toInt())
         return body.array()
     }
@@ -370,8 +328,11 @@ object TacticalCodec {
             body.put(chunk.size.toByte())
             for (item in chunk) {
                 body.put(kindCode(item.kind).toByte())
-                body.putShort(checkedId(item.objectId).toShort())
-                body.putInt((item.crc and 0xffffffffL).toInt())
+                body.putId3(checkedId(item.objectId))
+                val short = crc24(item.crc)
+                body.put((short and 0xFF).toByte())
+                body.put(((short shr 8) and 0xFF).toByte())
+                body.put(((short shr 16) and 0xFF).toByte())
             }
             frames.add(body.array())
             start = end
@@ -394,14 +355,14 @@ object TacticalCodec {
         val rows = ArrayList<Triple<Int, Int, Long>>()
         for (item in items) {
             val code = runCatching { kindCode(item.kind) }.getOrNull() ?: continue
-            rows.add(Triple(code, item.objectId and 0xFFFF, item.crc and 0xffffffffL))
+            rows.add(Triple(code, item.objectId, item.crc and 0xffffffffL))
         }
         rows.sortWith(compareBy({ it.first }, { it.second }, { it.third }))
-        val body = ByteBuffer.allocate(2 + rows.size * 7).order(ByteOrder.LITTLE_ENDIAN)
+        val body = ByteBuffer.allocate(2 + rows.size * 8).order(ByteOrder.LITTLE_ENDIAN)
         body.putShort(rows.size.toShort())
         for ((code, objectId, crc) in rows) {
             body.put(code.toByte())
-            body.putShort(objectId.toShort())
+            body.putId3(objectId)
             body.putInt(crc.toInt())
         }
         return body.array()
@@ -411,11 +372,11 @@ object TacticalCodec {
         if (blob.size < 2) return null
         val buffer = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
         val count = buffer.short.toInt() and 0xFFFF
-        if (count > 4096 || blob.size < 2 + count * 7) return null
+        if (count > 4096 || blob.size < 2 + count * 8) return null
         val items = ArrayList<InventoryItem>(count)
         repeat(count) {
             val kind = kindName(buffer.get().toInt() and 0xFF) ?: return null
-            val objectId = buffer.short.toInt() and 0xFFFF
+            val objectId = buffer.getId3()
             val crc = buffer.int.toLong() and 0xffffffffL
             items.add(InventoryItem(kind, objectId, crc))
         }
@@ -447,11 +408,11 @@ object TacticalCodec {
         }
         rows.sortWith(compareBy({ it.first }, { it.second }, { it.third }))
         val crc = CRC32()
-        val scratch = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+        val scratch = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
         for ((code, objectId, itemCrc) in rows) {
             scratch.clear()
             scratch.put(code.toByte())
-            scratch.putShort(objectId.toShort())
+            scratch.putId3(objectId)
             scratch.putInt(itemCrc.toInt())
             crc.update(scratch.array())
         }
@@ -480,7 +441,9 @@ object TacticalCodec {
     }
 
     fun encodeTruthDigest(digest: TruthDigest): ByteArray {
-        val raw = uuidBytes(digest.campaignId)
+        val raw = runCatching { uuidToBytes(UUID.fromString(digest.campaignId)) }.getOrElse {
+            throw TacticalError("id de campagne invalide", "campaign_id")
+        }
         val body = ByteBuffer.allocate(TRUTH_SIZE).order(ByteOrder.LITTLE_ENDIAN)
         body.put(TRUTH.toByte())
         body.put(FLAG_TRUTH_TOMB.toByte())
@@ -518,18 +481,6 @@ object TacticalCodec {
         return try {
             val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
             when (buffer.get().toInt() and 0xFF) {
-                WAYPOINT -> {
-                    val item = decodeWaypoint(buffer) ?: return null
-                    TacticalFrame.Object(item, crc32(payload.copyOf(buffer.position())))
-                }
-                POLYGON -> {
-                    val item = decodePolygon(buffer) ?: return null
-                    TacticalFrame.Object(item, crc32(payload.copyOf(buffer.position())))
-                }
-                ROUTE -> {
-                    val item = decodeRoute(buffer) ?: return null
-                    TacticalFrame.Object(item, crc32(payload.copyOf(buffer.position())))
-                }
                 RECORD -> {
                     val item = decodeRecord(buffer) ?: return null
                     TacticalFrame.Object(item, crc32(payload.copyOf(buffer.position())))
@@ -596,67 +547,16 @@ object TacticalCodec {
         return TacticalFrame.Campaign(id, name)
     }
 
-    private fun decodeWaypoint(buffer: ByteBuffer): TacticalObject? {
-        if (buffer.remaining() < 11) return null
-        val objectId = buffer.short.toInt() and 0xFFFF
-        val lat = iToDeg(buffer.int)
-        val lon = iToDeg(buffer.int)
-        val icon = buffer.get().toInt() and 0xFF
-        if (!valid(lat, lon)) return null
-        val note = readNote(buffer)
-        return TacticalObject(
-            "waypoint",
-            objectId,
-            icon,
-            listOf(LatLon(lat, lon)),
-            "",
-            "",
-            note,
-            readAuthor(buffer),
-        )
-    }
-
-    private fun decodePolygon(buffer: ByteBuffer): TacticalObject? {
-        if (buffer.remaining() < 3) return null
-        val objectId = buffer.short.toInt() and 0xFFFF
-        val count = buffer.get().toInt() and 0xFF
-        if (count < 3 || count > MAX_VERTICES || buffer.remaining() < count * 8) return null
-        val points = ArrayList<LatLon>(count)
-        repeat(count) {
-            val lat = iToDeg(buffer.int)
-            val lon = iToDeg(buffer.int)
-            if (!valid(lat, lon)) return null
-            points.add(LatLon(lat, lon))
-        }
-        val note = readNote(buffer)
-        return TacticalObject("polygon", objectId, 0, points, "", "", note, readAuthor(buffer))
-    }
-
-    private fun decodeRoute(buffer: ByteBuffer): TacticalObject? {
-        if (buffer.remaining() < 3) return null
-        val objectId = buffer.short.toInt() and 0xFFFF
-        val count = buffer.get().toInt() and 0xFF
-        if (count < 2 || count > MAX_VERTICES || buffer.remaining() < count * 8) return null
-        val points = ArrayList<LatLon>(count)
-        repeat(count) {
-            val lat = iToDeg(buffer.int)
-            val lon = iToDeg(buffer.int)
-            if (!valid(lat, lon)) return null
-            points.add(LatLon(lat, lon))
-        }
-        val note = readNote(buffer)
-        return TacticalObject("route", objectId, 0, points, "", "", note, readAuthor(buffer))
-    }
-
     private fun decodeRecord(buffer: ByteBuffer): TacticalObject? {
-        if (buffer.remaining() < 30) return null
+        // Type byte already consumed; remaining head = 23 bytes.
+        if (buffer.remaining() < RECORD_HEAD_SIZE - 1) return null
         val kind = kindName(buffer.get().toInt() and 0xFF) ?: return null
         val flags = buffer.get().toInt() and 0xFF
         val icon = buffer.get().toInt() and 0xFF
-        val objectId = buffer.short.toInt() and 0xFFFF
+        val objectId = buffer.getId3()
         val count = buffer.get().toInt() and 0xFF
-        if (buffer.remaining() < 24) return null
-        val raw = ByteArray(16)
+        if (buffer.remaining() < 16) return null
+        val raw = ByteArray(8)
         buffer.get(raw)
         val createdAt = buffer.int.toLong() and 0xffffffffL
         val updatedAt = buffer.int.toLong() and 0xffffffffL
@@ -683,25 +583,21 @@ object TacticalCodec {
             direction = "",
             note = readNote(buffer),
             author = readAuthor(buffer),
-            uuid = uuidText(raw),
+            uuid = uuid8Text(raw),
             createdAt = createdAt,
             updatedAt = updatedAt,
             deleted = deleted,
         )
     }
 
-    private fun uuidBytes(text: String): ByteArray {
-        val id = runCatching { UUID.fromString(text.trim()) }.getOrNull()
-            ?: throw TacticalError("identifiant uuid illisible", "uuid_unreadable")
-        val raw = ByteBuffer.allocate(16)
-        raw.putLong(id.mostSignificantBits)
-        raw.putLong(id.leastSignificantBits)
-        return raw.array()
+    private fun uuid8Bytes(text: String): ByteArray {
+        val hex = uuid8Hex(text)
+        if (hex.length != 16) throw TacticalError("identifiant uuid illisible", "uuid_unreadable")
+        return ByteArray(8) { index -> hex.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
     }
 
-    private fun uuidText(raw: ByteArray): String {
-        val buffer = ByteBuffer.wrap(raw)
-        return UUID(buffer.long, buffer.long).toString()
+    private fun uuid8Text(raw: ByteArray): String {
+        return raw.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     private fun withNote(body: ByteArray, note: String): ByteArray {
@@ -755,9 +651,9 @@ object TacticalCodec {
     }
 
     private fun decodeAck(buffer: ByteBuffer): TacticalFrame.Ack? {
-        if (buffer.remaining() < 7) return null
+        if (buffer.remaining() < 8) return null
         val kind = kindName(buffer.get().toInt() and 0xFF) ?: return null
-        val objectId = buffer.short.toInt() and 0xFFFF
+        val objectId = buffer.getId3()
         val crc = buffer.int.toLong() and 0xffffffffL
         return TacticalFrame.Ack(kind, objectId, crc)
     }
@@ -769,8 +665,11 @@ object TacticalCodec {
         val items = ArrayList<InventoryItem>(count)
         repeat(count) {
             val kind = kindName(buffer.get().toInt() and 0xFF) ?: return null
-            val objectId = buffer.short.toInt() and 0xFFFF
-            val crc = buffer.int.toLong() and 0xffffffffL
+            val objectId = buffer.getId3()
+            val b0 = buffer.get().toInt() and 0xFF
+            val b1 = buffer.get().toInt() and 0xFF
+            val b2 = buffer.get().toInt() and 0xFF
+            val crc = (b0 or (b1 shl 8) or (b2 shl 16)).toLong()
             items.add(InventoryItem(kind, objectId, crc))
         }
         return TacticalFrame.Inventory(items)
@@ -782,7 +681,7 @@ object TacticalCodec {
     }
 
     private fun decodeTruth(buffer: ByteBuffer): TacticalFrame.Truth? {
-        // Byte déjà consommé (type) ; reste = flags + uuid + counts + crcs (33).
+        // Type byte already consumed; rest = flags + uuid + counts + crcs (33).
         if (buffer.remaining() < TRUTH_SIZE - 1) return null
         val flags = buffer.get().toInt() and 0xFF
         if (flags and FLAG_TRUTH_TOMB == 0) return null
@@ -814,8 +713,22 @@ object TacticalCodec {
     }
 
     private fun checkedId(value: Int): Int {
-        if (value !in 0..65535) throw TacticalError("identifiant hors plage", "id_range")
+        if (value !in 0..MAX_OBJECT_ID) throw TacticalError("identifiant hors plage", "id_range")
         return value
+    }
+
+    /** 24-bit id, little-endian (low byte first). */
+    private fun ByteBuffer.putId3(value: Int) {
+        put((value and 0xFF).toByte())
+        put(((value shr 8) and 0xFF).toByte())
+        put(((value shr 16) and 0xFF).toByte())
+    }
+
+    private fun ByteBuffer.getId3(): Int {
+        val b0 = get().toInt() and 0xFF
+        val b1 = get().toInt() and 0xFF
+        val b2 = get().toInt() and 0xFF
+        return b0 or (b1 shl 8) or (b2 shl 16)
     }
 
     private fun checkedPair(lat: Double, lon: Double): Pair<Double, Double> {

@@ -408,7 +408,8 @@ class PeerSyncBook {
                 val payload = runCatching { TacticalCodec.encodeStored(obj) }.getOrNull() ?: continue
                 val key = obj.kind to obj.objectId
                 live.add(key)
-                if (remote[key] == (TacticalCodec.crc32(payload) and 0xFFFFFFFFL)) {
+                // Inventory frames carry crc24: compare against the truncated local crc.
+                if (remote[key] == TacticalCodec.crc24(TacticalCodec.crc32(payload))) {
                     matched.add(key)
                 }
             }

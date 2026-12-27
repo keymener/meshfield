@@ -26,7 +26,7 @@ data class InventoryItem(
     val crc: Long,
 )
 
-/** Empreinte campagne partagée (trame 0x0B). */
+/** Empreinte campagne partagée (trame 0x0F). */
 data class TruthDigest(
     val campaignId: String,
     val aliveCount: Int,

@@ -63,9 +63,9 @@ class MissionLogicTest {
 
     @Test
     fun routeConversionRespectsMaxVertices() {
-        val points = (0 until TacticalCodec.MAX_VERTICES + 5).map { LatLon(48.0 + it * 0.001, 2.0) }
-        val clipped = points.take(TacticalCodec.MAX_VERTICES)
-        assertEquals(TacticalCodec.MAX_VERTICES, clipped.size)
+        val points = (0 until TacticalCodec.MAX_RECORD_POINTS + 5).map { LatLon(48.0 + it * 0.001, 2.0) }
+        val clipped = points.take(TacticalCodec.MAX_RECORD_POINTS)
+        assertEquals(TacticalCodec.MAX_RECORD_POINTS, clipped.size)
         assertTrue(clipped.size >= 2)
     }
 

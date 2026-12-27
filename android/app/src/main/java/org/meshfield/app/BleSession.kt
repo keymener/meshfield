@@ -124,7 +124,10 @@ class BleSession(
                     I18n.t(R.string.ble_connection_lost, status)
                 }
                 closeGatt(keepClosed = !allowReconnect || !wasLive)
-                if (allowReconnect && wasLive && lastDevice != null) {
+                // Retry borné : perte d'un lien Live OU échec de la connexion
+                // initiale (status GATT type 133 fréquent sur Pixel) — sans quoi
+                // l'utilisateur reste bloqué sur la page BLE en Failed définitif.
+                if (allowReconnect && lastDevice != null && reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
                     onState(LinkState.Connecting(I18n.t(R.string.status_mesh_resuming, label)))
                     scheduleReconnect()
                 } else {
@@ -516,6 +519,8 @@ class BleSession(
     }
 
     private companion object {
+        /** Retries BLE bornés (backoff 1/2/4/8 s) avant un Failed définitif. */
+        const val MAX_RECONNECT_ATTEMPTS = 4
         val SERVICE: UUID = UUID.fromString("6ba1b218-15a8-461f-9fa8-5dcae273eafd")
         val FROM_RADIO: UUID = UUID.fromString("2c55e69e-4993-11ed-b878-0242ac120002")
         val TO_RADIO: UUID = UUID.fromString("f75c76d2-129e-4dad-a1dd-7866124401e7")

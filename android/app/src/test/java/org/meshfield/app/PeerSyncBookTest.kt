@@ -95,13 +95,14 @@ class PeerSyncBookTest {
         points = listOf(LatLon(48.0, 2.0)),
         sourceId = "!me",
         direction = "out",
-        uuid = "00000000-0000-0000-0000-${objectId.toString().padStart(12, '0')}",
+        uuid = "%016x".format(objectId),
         createdAt = 1,
         updatedAt = 1,
     )
 
     private fun fingerprint(obj: TacticalObject): InventoryItem {
         val payload = TacticalCodec.encodeStored(obj)
-        return InventoryItem(obj.kind, obj.objectId, TacticalCodec.crc32(payload))
+        // A remote inventory frame carries crc24, not the full crc32.
+        return InventoryItem(obj.kind, obj.objectId, TacticalCodec.crc24(TacticalCodec.crc32(payload)))
     }
 }

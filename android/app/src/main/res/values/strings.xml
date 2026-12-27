@@ -75,6 +75,7 @@
         <item quantity="other">%d points</item>
     </plurals>
     <string name="hud_node_id_hardware">%1$s (%2$s)</string>
+    <string name="hud_link_connecting">…</string>
     <string name="hud_mode_zone_count">Zone %1$s</string>
     <string name="kind_path">Chemin</string>
     <string name="kind_point">Point</string>
@@ -403,6 +404,7 @@
     <string name="a11y_dismiss">Fermer</string>
     <string name="a11y_gps_detail">Détails GPS</string>
     <string name="a11y_journal">Journal des messages</string>
+    <string name="a11y_link_connecting">Connexion au nœud en cours</string>
     <string name="a11y_measure">Outil de mesure</string>
     <string name="a11y_recenter">Centrer sur le nœud visible</string>
     <string name="a11y_reset_north">Réorienter la carte au nord</string>

@@ -288,18 +288,15 @@ class LocalizedHelperTests(unittest.TestCase):
             encode_campaign,
             encode_node_status,
             encode_object,
-            encode_polygon,
-            encode_route,
-            encode_waypoint,
         )
 
         cases = (
-            ("icon_range", lambda: encode_waypoint(1, 48.0, 2.0, 300)),
-            ("zone_min_vertices", lambda: encode_polygon(1, [(48.0, 2.0)])),
-            ("route_min_steps", lambda: encode_route(1, [(48.0, 2.0)])),
+            ("icon_range", lambda: encode_object("waypoint", 1, 300, [[48.0, 2.0]], uuid_value="0000000000000001")),
+            ("geometry_incomplete", lambda: encode_object("polygon", 1, 0, [(48.0, 2.0)], uuid_value="0000000000000001")),
+            ("too_many_points", lambda: encode_object("route", 1, 0, [[48.0, 2.0]] * 27, uuid_value="0000000000000001")),
+            ("uuid_unreadable", lambda: encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="pas-un-uuid")),
             ("campaign_id", lambda: encode_campaign("invalide", "Campagne")),
             ("telemetry_empty", lambda: encode_node_status()),
-            ("point_no_coord", lambda: encode_object("waypoint", 1, 1, [])),
             ("unknown_type", lambda: encode_ack("bogus", 1, 0)),
         )
         for key, call in cases:

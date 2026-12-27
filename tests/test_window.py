@@ -1397,6 +1397,8 @@ class WindowTests(unittest.TestCase):
             try:
                 window.show()
                 APP.processEvents()
+                # node16 déterministe pour le mint d'id3 (format « !3fd7327c »).
+                window._my_id = "!00000001"
                 # Brouillon local : pas encore en store / file TX.
                 self.assertTrue(window._place_series_point(48.1, 2.2, 1))
                 self.assertTrue(window._place_series_point(48.2, 2.3, 1))
@@ -1427,7 +1429,8 @@ class WindowTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(rows), 3)
                 ids = [int(item["object_id"]) for item in rows]
-                self.assertEqual(ids, [1, 2, 3])
+                # Mint v2 : id3 = (node16 << 8) | compteur (node16 = 1 ici).
+                self.assertEqual(ids, [(1 << 8) | 1, (1 << 8) | 2, (1 << 8) | 3])
                 self.assertEqual([int(item["icon"]) for item in rows], [1, 1, 2])
                 self.assertEqual(rows[0]["points"][0][0], 48.1)
                 self.assertEqual(rows[1]["points"][0][0], 48.2)
@@ -1453,6 +1456,154 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(window._point_series_pending, [])
                 self.assertEqual(len(window._store.tactical_objects()), 3)
                 self.assertIn("Série fermée", window.statusBar().currentMessage())
+            finally:
+                window.close()
+                APP.processEvents()
+
+    def _tactical_rx_window(self, folder: str) -> MainWindow:
+        """Fenêtre prête pour _on_tactical : pair « !b » sur la campagne active."""
+        window = MainWindow(Path(folder))
+        window.show()
+        APP.processEvents()
+        window._my_id = "!a"
+        window._nodes = [_node("!b", "Ben")]
+        active = window._store.active_campaign() or window._store.ensure_default_campaign()
+        window._peer_campaign["!b"] = active["id"]
+        window._link = "on"
+        return window
+
+    def test_tactical_id_collision_rejected_without_ack(self) -> None:
+        """Même (kind, id3) mais uuid8 différent → rejet, pas de stockage, pas d'ACK."""
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._tactical_rx_window(folder)
+            try:
+                sent = []
+                window._emit_tactical = lambda payload, channel=None, **kw: sent.append(payload) or True
+                window._store.upsert_tactical(
+                    "waypoint", 0x4000, 1, [[48.0, 2.0]], "!a", "out",
+                    uuid_value="aaaaaaaaaaaaaaaa", created_at=100, updated_at=100,
+                )
+                window._on_tactical(
+                    {
+                        "kind": "waypoint",
+                        "object_id": 0x4000,
+                        "icon": 1,
+                        "points": [[48.1, 2.1]],
+                        "source_id": "!b",
+                        "note": "",
+                        "author": "Ben",
+                        "uuid": "bbbbbbbbbbbbbbbb",
+                        "created_at": 100,
+                        "updated_at": 200,
+                        "deleted": False,
+                        "crc": 0x12345678,
+                        "channel": 0,
+                    }
+                )
+                APP.processEvents()
+                rows = window._store.tactical_known()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["uuid"], "aaaaaaaaaaaaaaaa")
+                self.assertEqual(rows[0]["points"], [[48.0, 2.0]])
+                self.assertEqual(rows[0]["updated_at"], 100)
+                # Collision → confirm_version False : aucun ACK émis.
+                self.assertEqual(sent, [])
+            finally:
+                window.close()
+                APP.processEvents()
+
+    def test_tactical_twin_reids_local_to_min_id3(self) -> None:
+        """Jumeau uuid8, id entrant plus petit → ré-id local puis fusion LWW + ACK."""
+        from meshfield.tactical import encode_object, payload_crc
+
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._tactical_rx_window(folder)
+            try:
+                sent = []
+                window._emit_tactical = lambda payload, channel=None, **kw: sent.append(payload) or True
+                window._store.upsert_tactical(
+                    "waypoint", 0x5000, 1, [[48.0, 2.0]], "!a", "out",
+                    uuid_value="abcdef0123456789", created_at=100, updated_at=100,
+                )
+                incoming = encode_object(
+                    "waypoint", 0x3000, 1, [[48.1, 2.1]], "", "Ben",
+                    "abcdef0123456789", 100, 200, False,
+                )
+                window._on_tactical(
+                    {
+                        "kind": "waypoint",
+                        "object_id": 0x3000,
+                        "icon": 1,
+                        "points": [[48.1, 2.1]],
+                        "source_id": "!b",
+                        "note": "",
+                        "author": "Ben",
+                        "uuid": "abcdef0123456789",
+                        "created_at": 100,
+                        "updated_at": 200,
+                        "deleted": False,
+                        "crc": payload_crc(incoming),
+                        "channel": 0,
+                    }
+                )
+                APP.processEvents()
+                rows = window._store.tactical_known()
+                self.assertEqual(len(rows), 1)
+                # Convergence min-id3 : la ligne locale passe de 0x5000 à 0x3000.
+                self.assertEqual(rows[0]["object_id"], 0x3000)
+                self.assertEqual(rows[0]["uuid"], "abcdef0123456789")
+                # Fusion LWW : la version entrante (updated 200 > 100) gagne.
+                self.assertEqual(rows[0]["points"], [[48.1, 2.1]])
+                self.assertEqual(rows[0]["updated_at"], 200)
+                # Version stockée → ACK honnête émis (type 0x0E).
+                self.assertTrue(any(p[:1] == bytes((0x0E,)) for p in sent))
+            finally:
+                window.close()
+                APP.processEvents()
+
+    def test_tactical_twin_merges_into_local_min_id3_without_ack(self) -> None:
+        """Jumeau uuid8, id local plus petit → fusion dans la ligne locale, pas d'ACK."""
+        from meshfield.tactical import encode_object, payload_crc
+
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._tactical_rx_window(folder)
+            try:
+                sent = []
+                window._emit_tactical = lambda payload, channel=None, **kw: sent.append(payload) or True
+                window._store.upsert_tactical(
+                    "waypoint", 0x3000, 1, [[48.0, 2.0]], "!a", "out",
+                    uuid_value="abcdef0123456789", created_at=100, updated_at=100,
+                )
+                incoming = encode_object(
+                    "waypoint", 0x5000, 1, [[48.1, 2.1]], "", "Ben",
+                    "abcdef0123456789", 100, 200, False,
+                )
+                window._on_tactical(
+                    {
+                        "kind": "waypoint",
+                        "object_id": 0x5000,
+                        "icon": 1,
+                        "points": [[48.1, 2.1]],
+                        "source_id": "!b",
+                        "note": "",
+                        "author": "Ben",
+                        "uuid": "abcdef0123456789",
+                        "created_at": 100,
+                        "updated_at": 200,
+                        "deleted": False,
+                        "crc": payload_crc(incoming),
+                        "channel": 0,
+                    }
+                )
+                APP.processEvents()
+                rows = window._store.tactical_known()
+                self.assertEqual(len(rows), 1)
+                # Notre id local (plus petit) gagne : fusion dans la ligne 0x3000.
+                self.assertEqual(rows[0]["object_id"], 0x3000)
+                self.assertEqual(rows[0]["points"], [[48.1, 2.1]])
+                self.assertEqual(rows[0]["updated_at"], 200)
+                # Pas de ligne sous l'id entrant, pas d'ACK sur cet id.
+                self.assertEqual(sent, [])
             finally:
                 window.close()
                 APP.processEvents()

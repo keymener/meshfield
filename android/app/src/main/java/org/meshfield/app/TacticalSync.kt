@@ -208,10 +208,38 @@ class TacticalSync {
         inventoryAt = SystemClock.elapsedRealtime() + 30_000L
     }
 
-    fun hasOutbound(): Boolean = pending.isNotEmpty() || heal.isNotEmpty() || catchUp.isNotEmpty()
+    /**
+     * Travail d'envoi réel : pending **non acquittés** + files heal/catch-up.
+     * Les objets acquittés restent dans pending pour le statut UI « Envoyé » mais
+     * ne doivent plus bloquer les poussées automatiques (bug : push jamais tiré).
+     */
+    fun hasOutbound(): Boolean = pending.values.any { !it.acked } || heal.isNotEmpty() || catchUp.isNotEmpty()
 
     /** Heal / catch-up encore en file (ignore les seuls pending ACK). */
     fun hasCatchupInFlight(): Boolean = heal.isNotEmpty() || catchUp.isNotEmpty()
+
+    /**
+     * Aligne tous les renvois en file sur le canal actif : après un changement de
+     * canal, plus aucun renvoi ne part sur l'ancien canal (paquets invisibles pour
+     * les pairs restés sur le nouveau, acquittements jamais reçus, file jamais vide).
+     */
+    fun remapChannel(newChannel: Int) {
+        channel = newChannel
+        for (entry in pending.entries) {
+            if (entry.value.channel != newChannel) {
+                entry.setValue(entry.value.copy(channel = newChannel))
+            }
+        }
+        remapGaps(heal, newChannel)
+        remapGaps(catchUp, newChannel)
+    }
+
+    private fun remapGaps(queue: ArrayList<Gap>, newChannel: Int) {
+        for (i in queue.indices) {
+            val gap = queue[i]
+            if (gap.channel != newChannel) queue[i] = gap.copy(channel = newChannel)
+        }
+    }
 
     private fun tombstoneConfirmed(key: Pair<String, Int>, crc: Long): Boolean {
         val item = pending[key] ?: return false
@@ -327,7 +355,8 @@ class TacticalSync {
             authored += 1
             val crc = TacticalCodec.crc32(payload)
             val key = obj.kind to obj.objectId
-            if (remote[key] == crc) {
+            // Inventory frames carry crc24: compare against the truncated local crc.
+            if (remote[key] == TacticalCodec.crc24(crc)) {
                 val item = pending[key]
                 if (item == null || item.crc != crc) {
                     pending[key] = Pending(payload, crc, channel, 1, true, now)

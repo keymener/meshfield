@@ -7,7 +7,7 @@ from __future__ import annotations
 import unittest
 
 from meshfield.ports import FrameDispatcher, SyncAckPort
-from meshfield.tactical import TacticalSync, encode_ack, encode_waypoint, payload_crc
+from meshfield.tactical import TacticalSync, encode_ack, encode_object, payload_crc
 
 
 class PortsTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class PortsTests(unittest.TestCase):
         sync = TacticalSync(clock=lambda: 0.0)
         queue: list[tuple[bytes, int]] = []
         port = SyncAckPort(sync, queue)
-        payload = encode_waypoint(1, 48.0, 2.0, 0)
+        payload = encode_object("waypoint", 1, 0, [[48.0, 2.0]], uuid_value="0000000000000001")
         crc = payload_crc(payload)
         sync.track("waypoint", 1, payload, 0, sent=True, now=0)
         ack = port.build_display_ack("waypoint", 1, crc)

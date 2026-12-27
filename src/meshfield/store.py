@@ -11,6 +11,10 @@ import time
 import uuid
 from pathlib import Path
 
+from meshfield.applog import get_logger
+
+log = get_logger("store")
+
 
 class MessageStore:
     """SQLite des textos vus pendant que l'application est ouverte."""
@@ -161,6 +165,7 @@ class MessageStore:
             con.close()
         self.ensure_default_campaign()
         self._ensure_campaign_scope()
+        self._migrate_identity_v2()
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=30)
@@ -269,6 +274,150 @@ class MessageStore:
                         "ALTER TABLE tactical_hidden_scoped RENAME TO tactical_hidden"
                     )
                 con.commit()
+            finally:
+                con.close()
+
+    def _migrate_identity_v2(self) -> None:
+        """Migration « option B / v2 » (une fois, au démarrage du store).
+
+        - id3 dérivé = (b0<<16)|(b1<<8)|(b2|0x80) sur les 3 premiers octets de
+          l'ancien uuid : déterministe (même uuid → même id3 sur tous les appareils).
+        - uuid stocké = 16 premiers caractères hex ; uuid vide → 16 hex aléatoires.
+        - Collisions locales résolues en incrémentant l'octet bas (0x80..0xFF, wrap 0x80).
+        - tactical_ack / tactical_hidden ré-idés avec le même mapping, orphelins supprimés.
+        - truth_snapshots vidés (format de blob changé) ; sync_ignore est clé par
+          node_id (pas object_id) → intact.
+        """
+        from meshfield.tactical import derive_id3_from_uuid, uuid8_hex
+
+        with self._lock:
+            con = self._connect()
+            try:
+                flag = con.execute(
+                    "SELECT value FROM app_meta WHERE key = 'identity_v2_done'"
+                ).fetchone()
+                if flag is not None and str(flag["value"] or "") == "1":
+                    return
+                rows = con.execute(
+                    "SELECT campaign_id, kind, object_id, uuid FROM tactical_objects"
+                ).fetchall()
+                # (campaign_id, kind, old_id) → (new_id3, uuid8)
+                mapping: dict[tuple[str, str, int], tuple[int, str]] = {}
+                per_scope: dict[tuple[str, str], list[list]] = {}
+                warned_empty = 0
+                for row in rows:
+                    campaign_id = str(row["campaign_id"] or "")
+                    kind = str(row["kind"] or "")
+                    old_id = int(row["object_id"] or 0)
+                    hex8 = uuid8_hex(row["uuid"])
+                    if not hex8:
+                        hex8 = uuid.uuid4().hex[:16]
+                        warned_empty += 1
+                        log.warning(
+                            "Identity v2 migration: empty uuid for %s#%s (campaign %s) → random uuid8",
+                            kind,
+                            old_id,
+                            campaign_id[:8],
+                        )
+                    id3 = derive_id3_from_uuid(hex8)
+                    mapping[(campaign_id, kind, old_id)] = (id3, hex8)
+                    per_scope.setdefault((campaign_id, kind), []).append([old_id, id3, hex8])
+                # Local collision resolution, per (campaign, kind).
+                collisions = 0
+                for (campaign_id, kind), members in per_scope.items():
+                    used = {member[1] for member in members}
+                    groups: dict[int, list[list]] = {}
+                    for member in members:
+                        groups.setdefault(member[1], []).append(member)
+                    for derived_id3 in sorted(groups):
+                        group = sorted(groups[derived_id3], key=lambda member: member[2])
+                        for member in group[1:]:
+                            b0 = (derived_id3 >> 16) & 0xFF
+                            b1 = (derived_id3 >> 8) & 0xFF
+                            b2 = derived_id3 & 0xFF
+                            candidate = derived_id3
+                            guard = 0
+                            while candidate in used:
+                                b2 += 1
+                                if b2 > 0xFF:
+                                    b2 = 0x80
+                                candidate = (b0 << 16) | (b1 << 8) | b2
+                                guard += 1
+                                if guard > 128:
+                                    log.error(
+                                        "Identity v2 migration: no free id3 left for %s#%s (campaign %s)",
+                                        kind,
+                                        member[0],
+                                        campaign_id[:8],
+                                    )
+                                    break
+                            member[1] = candidate
+                            used.add(candidate)
+                            mapping[(campaign_id, kind, member[0])] = (candidate, member[2])
+                            collisions += 1
+                # Phase 1: temporary negative ids (avoids PK conflicts during re-id).
+                for index, (key, _target) in enumerate(mapping.items()):
+                    con.execute(
+                        "UPDATE tactical_objects SET object_id = ?"
+                        " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                        (-(index + 1), *key),
+                    )
+                # Phase 2: final id3 + uuid8.
+                for index, (key, (new_id, hex8)) in enumerate(mapping.items()):
+                    con.execute(
+                        "UPDATE tactical_objects SET object_id = ?, uuid = ?"
+                        " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                        (new_id, hex8, key[0], key[1], -(index + 1)),
+                    )
+                # Re-id tactical_ack / tactical_hidden with the same mapping.
+                for table in ("tactical_ack", "tactical_hidden"):
+                    trows = con.execute(
+                        f"SELECT campaign_id, kind, object_id FROM {table}"
+                    ).fetchall()
+                    pending: list[tuple[tuple[str, str, int], int, int]] = []
+                    for index, trow in enumerate(trows):
+                        key = (
+                            str(trow["campaign_id"] or ""),
+                            str(trow["kind"] or ""),
+                            int(trow["object_id"] or 0),
+                        )
+                        target = mapping.get(key)
+                        if target is None:
+                            # Orphan (old id unknown to the mapping) → drop.
+                            con.execute(
+                                f"DELETE FROM {table}"
+                                " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                                key,
+                            )
+                            continue
+                        temp = -(index + 1)
+                        con.execute(
+                            f"UPDATE {table} SET object_id = ?"
+                            " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                            (temp, *key),
+                        )
+                        pending.append((key, temp, target[0]))
+                    for key, temp, new_id in pending:
+                        con.execute(
+                            f"UPDATE {table} SET object_id = ?"
+                            " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                            (new_id, key[0], key[1], temp),
+                        )
+                # truth_snapshots: blob format changed → wiped.
+                con.execute("DELETE FROM truth_snapshots")
+                con.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES ('identity_v2_done', '1')
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """
+                )
+                con.commit()
+                log.info(
+                    "Identity v2 migration done: %d row(s) re-idded, %d collision(s) resolved, %d empty uuid(s) regenerated",
+                    len(mapping),
+                    collisions,
+                    warned_empty,
+                )
             finally:
                 con.close()
 
@@ -761,7 +910,7 @@ class MessageStore:
                     ).fetchone()
                     if current is None:
                         continue
-                    ident = current["uuid"] or str(uuid.uuid4())
+                    ident = current["uuid"] or uuid.uuid4().hex[:16]
                     created = int(current["created_at"] or 0) or stamp
                     updated = stamp if stamp > int(current["updated_at"] or 0) else int(current["updated_at"]) + 1
                     con.execute(
@@ -869,6 +1018,63 @@ class MessageStore:
             finally:
                 con.close()
 
+    def reid_tactical(self, kind: str, old_id: int, new_id: int) -> bool:
+        """Ré-id une ligne locale (convergence de jumeau uuid8) : old_id → new_id.
+
+        Met à jour tactical_objects + tactical_ack + tactical_hidden (clés
+        (campaign_id, kind, object_id)) pour la campagne active. False si la
+        ligne source est absente ou si un conflit de clé empêchait la bascule.
+        """
+        old_id = int(old_id)
+        new_id = int(new_id)
+        if old_id == new_id:
+            return False
+        with self._lock:
+            con = self._connect()
+            try:
+                campaign_id = self._active_campaign_id_locked(con)
+                source = con.execute(
+                    "SELECT 1 FROM tactical_objects"
+                    " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                    (campaign_id, kind, old_id),
+                ).fetchone()
+                if source is None:
+                    return False
+                conflict = con.execute(
+                    "SELECT 1 FROM tactical_objects"
+                    " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                    (campaign_id, kind, new_id),
+                ).fetchone()
+                if conflict is not None:
+                    log.error(
+                        "Re-id refused %s#%s → %s: target key already exists",
+                        kind,
+                        old_id,
+                        new_id,
+                    )
+                    return False
+                con.execute(
+                    "UPDATE tactical_objects SET object_id = ?"
+                    " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                    (new_id, campaign_id, kind, old_id),
+                )
+                for table in ("tactical_ack", "tactical_hidden"):
+                    # Une entrée déjà présente sur la nouvelle clé est remplacé.
+                    con.execute(
+                        f"DELETE FROM {table}"
+                        " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                        (campaign_id, kind, new_id),
+                    )
+                    con.execute(
+                        f"UPDATE {table} SET object_id = ?"
+                        " WHERE campaign_id = ? AND kind = ? AND object_id = ?",
+                        (new_id, campaign_id, kind, old_id),
+                    )
+                con.commit()
+                return True
+            finally:
+                con.close()
+
     def clear_hidden(self) -> None:
         with self._lock:
             con = self._connect()
@@ -956,13 +1162,22 @@ class MessageStore:
                 campaign_id = self._active_campaign_id_locked(con)
                 current = con.execute(
                     """
-                    SELECT updated_at FROM tactical_objects
+                    SELECT updated_at, uuid FROM tactical_objects
                     WHERE campaign_id = ? AND kind = ? AND object_id = ?
                     """,
                     (campaign_id, kind, object_id),
                 ).fetchone()
-                if current is not None and not accept_revision(int(current["updated_at"] or 0), incoming):
-                    return False
+                if current is not None:
+                    # Vraie collision d'id : uuid8 local non vide différent de
+                    # l'uuid entrant → refus sans écriture (log détaillé dans
+                    # _on_tactical côté UI). Les cas limites (uuid entrant vide)
+                    # gardent le comportement CASE WHEN de la requête ci-dessous.
+                    local_uuid = str(current["uuid"] or "").strip()
+                    incoming_uuid = str(obj.get("uuid") or "").strip()
+                    if local_uuid and incoming_uuid and local_uuid != incoming_uuid:
+                        return False
+                    if not accept_revision(int(current["updated_at"] or 0), incoming):
+                        return False
                 encoded = json.dumps(obj.get("points") or [], separators=(",", ":"))
                 con.execute(
                     """
@@ -1061,25 +1276,45 @@ class MessageStore:
             finally:
                 con.close()
 
-    def next_tactical_id(self, kind: str) -> int:
+    def next_tactical_id(self, kind: str, node16: int) -> int:
+        """Mint id3 = (node16 << 8) | counter, compteur persistant par campagne.
+
+        ``kind`` reste accepté pour compatibilité : le compteur est par campagne
+        (clé app_meta ``idcounter_<campaignId>``), incrémenté atomiquement sous
+        le lock store dans une transaction. Compteur ∈ 1..0x7F ; au-delà, wrap
+        à 1 + log error (limite documentée : 127 objets/appareil/campagne).
+        L'octet bas ≤ 0x7F reste disjoint de l'espace « dérivé » (≥ 0x80).
+        """
         with self._lock:
             con = self._connect()
             try:
                 campaign_id = self._active_campaign_id_locked(con)
+                key = f"idcounter_{campaign_id}"
                 row = con.execute(
-                    """
-                    SELECT MAX(object_id) FROM tactical_objects
-                    WHERE campaign_id = ? AND kind = ?
-                    """,
-                    (campaign_id, kind),
+                    "SELECT value FROM app_meta WHERE key = ?", (key,)
                 ).fetchone()
+                try:
+                    counter = int(row["value"]) if row is not None else 0
+                except (TypeError, ValueError):
+                    counter = 0
+                counter += 1
+                if counter > 0x7F:
+                    counter = 1
+                    log.error(
+                        "Tactical id counter wrapped for campaign %s (limit 127 objects/device/campaign)",
+                        campaign_id[:8],
+                    )
+                con.execute(
+                    """
+                    INSERT INTO app_meta (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, str(counter)),
+                )
+                con.commit()
             finally:
                 con.close()
-        current = row[0] if row else None
-        if current is None:
-            return 1
-        nxt = int(current) + 1
-        return 1 if nxt > 65535 else nxt
+        return (int(node16) & 0xFFFF) << 8 | counter
 
     def ensure_default_campaign(self) -> dict:
         """Garantit une campagne active (création « Campagne 1 » si besoin)."""

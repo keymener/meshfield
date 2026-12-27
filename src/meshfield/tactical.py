@@ -2,12 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Points et zones tactiques, en binaire compact sur le port privé 256.
 
-Un accusé (type 3) confirme que l'autre poste a enregistré l'objet.
-Un inventaire (type 4) liste les empreintes connues pour renvoyer ce qui manque.
+Identité « option B / v2 » : id 24 bits = (node16 << 8) | compteur pour les
+objets créés ici, id dérivé de l'ancien uuid (octet bas ≥ 0x80) pour les
+objets migrés ; uuid réduit à 8 octets (16 caractères hex).
+
+Un accusé (type 0x0E) confirme que l'autre poste a enregistré l'objet.
+Un inventaire (type 0x0D) liste les empreintes connues (crc24) pour renvoyer
+ce qui manque.
 """
 
 from __future__ import annotations
 
+import re
 import struct
 import time
 import uuid
@@ -15,18 +21,16 @@ import zlib
 from typing import Any
 
 TACTICAL_PORT_NUM = 256
-MSG_WAYPOINT = 0x01
-MSG_POLYGON = 0x02
-MSG_ACK = 0x03
-MSG_INVENTORY = 0x04
+# Types v2 émis/décodés. Les anciens types 0x01/0x02/0x03/0x04/0x06/0x07/0x0B
+# ne sont plus émis ni décodés (decode → None).
+MSG_RECORD2 = 0x0C
+MSG_INVENTORY2 = 0x0D
+MSG_ACK2 = 0x0E
+MSG_TRUTH2 = 0x0F
 MSG_OFFER = 0x05
-MSG_ROUTE = 0x06
-MSG_RECORD = 0x07
 MSG_SYNC = 0x08
 MSG_CAMPAIGN = 0x09
 MSG_NODE_STATUS = 0x0A
-# Empreinte courte de l'inventaire campagne (probe LoRa avant inventaire multi-trames).
-MSG_TRUTH = 0x0B
 DATA_PAYLOAD_LEN = 233
 CAMPAIGN_NAME_MAX = 48
 from meshfield.i18n import (  # noqa: E402
@@ -94,7 +98,7 @@ def truth_divergence_action(local_alive: int, remote_alive: int) -> str:
 TRUTH_SNAPSHOT_MAX = 32
 FETCH_REPEAT_S = 45.0
 FETCH_DEADLINE_S = 90.0
-# Truth digest 0x0B : toujours avec tomb_crc.
+# Truth digest 0x0F : toujours avec tomb_crc.
 FLAG_TRUTH_TOMB = 0x01
 # Repli hold si profil non encore lu (région/modem locaux inconnus).
 DUTY_CYCLE_HOLD_S = DEFAULT_PROFILE.duty_hold_s
@@ -111,19 +115,23 @@ FLAG_FIX = 0x08
 FLAG_BATTERY = 0x10
 FLAG_VOLTAGE = 0x20
 
-_WAYPOINT = struct.Struct("<BHiiB")
-_POLYGON_HEAD = struct.Struct("<BHB")
+# RECORD2 : type, kindCode, deleted, icon, id3(3 LE), count, uuid8, createdAt, updatedAt
+_RECORD2_HEAD = struct.Struct("<BBBB3sB8sII")
 _POINT = struct.Struct("<ii")
-_ACK = struct.Struct("<BBHI")
-_INVENTORY_HEAD = struct.Struct("<BB")
-_INVENTORY_ITEM = struct.Struct("<BHI")
+# ACK2 : type, kindCode, id3(3 LE), crc32
+_ACK2 = struct.Struct("<BB3sI")
+_INVENTORY2_HEAD = struct.Struct("<BB")
+# Item inventaire : kindCode, id3(3 LE), crc24(3 LE)
+_INVENTORY2_ITEM = struct.Struct("<B3s3s")
+# Empreinte (fingerprint) : kindCode, id3(3 LE), crc32 complet
+_FINGERPRINT_ROW = struct.Struct("<B3sI")
 # type, flags, campaign_uuid, alive, tomb, max_updated, set_crc, tomb_crc
-_TRUTH = struct.Struct("<BB16sHHIII")
-_RECORD_HEAD = struct.Struct("<BBBBHB16sII")
+_TRUTH2 = struct.Struct("<BB16sHHIII")
 _NODE_STATUS = struct.Struct("<BBiiiBBBH")
-MAX_VERTICES = (DATA_PAYLOAD_LEN - _POLYGON_HEAD.size) // _POINT.size
-MAX_RECORD_POINTS = (DATA_PAYLOAD_LEN - _RECORD_HEAD.size) // _POINT.size
-MAX_INVENTORY = (DATA_PAYLOAD_LEN - _INVENTORY_HEAD.size) // _INVENTORY_ITEM.size
+MAX_RECORD_POINTS = (DATA_PAYLOAD_LEN - _RECORD2_HEAD.size) // _POINT.size
+# Rétrocompat : l'ancienne limite de sommets est désormais celle des RECORD2.
+MAX_VERTICES = MAX_RECORD_POINTS
+MAX_INVENTORY = (DATA_PAYLOAD_LEN - _INVENTORY2_HEAD.size) // _INVENTORY2_ITEM.size
 _KIND_CODE = {"waypoint": 1, "polygon": 2, "route": 3}
 _CODE_KIND = {1: "waypoint", 2: "polygon", 3: "route"}
 
@@ -148,10 +156,48 @@ def i_to_deg(value: int) -> float:
 
 
 def _object_id(value) -> int:
+    """id3 : entier 24 bits (0..0xFFFFFF), 3 octets little-endian sur le wire."""
     number = int(value)
-    if not 0 <= number <= 65535:
+    if not 0 <= number <= 0xFFFFFF:
         raise TacticalError("identifiant hors plage", "id_range")
     return number
+
+
+def _id3_bytes(value) -> bytes:
+    return _object_id(value).to_bytes(3, "little")
+
+
+def _id3_from_bytes(raw: bytes) -> int:
+    return int.from_bytes(bytes(raw), "little")
+
+
+def crc24(crc: int) -> int:
+    """Tronque un crc32 complet aux 24 bits portés par les items d'inventaire."""
+    return (int(crc) & 0xFFFFFFFF) >> 8 & 0xFFFFFF
+
+
+_UUID_HEX_RE = re.compile(r"[^0-9a-fA-F]")
+
+
+def uuid8_hex(value) -> str:
+    """16 premiers caractères hex (minuscules) d'un uuid ; "" si illisible/trop court."""
+    text = _UUID_HEX_RE.sub("", str(value or "")).lower()
+    if len(text) < 16:
+        return ""
+    return text[:16]
+
+
+def derive_id3_from_uuid(value) -> int:
+    """id3 d'un objet migré : (b0<<16)|(b1<<8)|(b2|0x80) sur les 3 premiers octets
+    de l'ancien uuid (hex sans tirets, big-endian). L'octet bas ≥ 0x80 marque
+    l'espace « dérivé », disjoint des compteurs nouveaux (≤ 0x7F)."""
+    text = _UUID_HEX_RE.sub("", str(value or "")).lower()
+    if len(text) < 6:
+        raise TacticalError("identifiant uuid illisible", "uuid_unreadable")
+    b0 = int(text[0:2], 16)
+    b1 = int(text[2:4], 16)
+    b2 = int(text[4:6], 16)
+    return (b0 << 16) | (b1 << 8) | (b2 | 0x80)
 
 
 def _checked_pair(lat, lon) -> tuple[float, float]:
@@ -229,14 +275,18 @@ def _read_author(payload: bytes | bytearray, offset: int) -> tuple[int, str]:
 
 
 def new_uuid() -> str:
-    """Identifiant immuable, généré une seule fois à la création."""
-    return str(uuid.uuid4())
+    """Identifiant immuable (8 octets = 16 hex), généré une seule fois à la création."""
+    return uuid.uuid4().hex[:16]
 
 
 def _uuid_bytes(value: str) -> bytes:
+    """uuid8 : 16 caractères hex minuscules ↔ 8 octets (bytes.fromhex / .hex())."""
+    text = str(value or "").strip().lower()
+    if len(text) != 16:
+        raise TacticalError("identifiant uuid illisible", "uuid_unreadable")
     try:
-        return uuid.UUID(str(value).strip()).bytes
-    except (ValueError, AttributeError) as exc:
+        return bytes.fromhex(text)
+    except ValueError as exc:
         raise TacticalError("identifiant uuid illisible", "uuid_unreadable") from exc
 
 
@@ -410,7 +460,7 @@ def encode_record(
     updated_at: int = 0,
     deleted: bool = False,
 ) -> bytes:
-    """Objet daté, sous 233 octets. Le json n'entre pas dans un paquet LoRa."""
+    """Objet daté RECORD2 (type 0x0C), sous 233 octets. Le json n'entre pas dans un paquet LoRa."""
     code = _KIND_CODE.get(kind)
     if code is None:
         raise TacticalError("type d'objet inconnu", "unknown_type")
@@ -426,12 +476,12 @@ def encode_record(
     if not 0 <= symbol <= 255:
         raise TacticalError("icône hors plage", "icon_range")
     body = bytearray(
-        _RECORD_HEAD.pack(
-            MSG_RECORD,
+        _RECORD2_HEAD.pack(
+            MSG_RECORD2,
             code,
             1 if deleted else 0,
             symbol,
-            _object_id(object_id),
+            _id3_bytes(object_id),
             len(vertices),
             _uuid_bytes(uuid_value),
             int(created_at) & 0xFFFFFFFF,
@@ -446,154 +496,38 @@ def encode_record(
     return _with_author(_with_note(bytes(body), note), author)
 
 
-def encode_waypoint(wp_id, lat, lon, icon, note: str = "", author: str = "") -> bytes:
-    latitude, longitude = _checked_pair(lat, lon)
-    symbol = int(icon)
-    if not 0 <= symbol <= 255:
-        raise TacticalError("icône hors plage", "icon_range")
-    body = _WAYPOINT.pack(
-        MSG_WAYPOINT,
-        _object_id(wp_id),
-        deg_to_i(latitude),
-        deg_to_i(longitude),
-        symbol,
-    )
-    return _with_author(_with_note(body, note), author)
-
-
-def encode_polygon(poly_id, points, note: str = "", author: str = "") -> bytes:
-    vertices = list(points or [])
-    if len(vertices) < 3:
-        raise TacticalError("une zone a besoin d'au moins 3 sommets", "zone_min_vertices")
-    if len(vertices) > MAX_VERTICES:
-        raise TacticalError(f"zone trop grande ({MAX_VERTICES} sommets maximum)", "zone_too_large", max=MAX_VERTICES)
-    body = bytearray(
-        _POLYGON_HEAD.pack(MSG_POLYGON, _object_id(poly_id), len(vertices))
-    )
-    for lat, lon in vertices:
-        latitude, longitude = _checked_pair(lat, lon)
-        body += _POINT.pack(deg_to_i(latitude), deg_to_i(longitude))
-    if len(body) > DATA_PAYLOAD_LEN:
-        raise TacticalError("zone trop grande pour un paquet LoRa", "zone_payload")
-    return _with_author(_with_note(bytes(body), note), author)
-
-
-def encode_route(route_id, points, note: str = "", author: str = "") -> bytes:
-    """Cheminement : étapes dans l'ordre, deux au minimum."""
-    steps = list(points or [])
-    if len(steps) < 2:
-        raise TacticalError("un cheminement a besoin d'au moins 2 étapes", "route_min_steps")
-    if len(steps) > MAX_VERTICES:
-        raise TacticalError(f"cheminement trop long ({MAX_VERTICES} étapes maximum)", "route_too_long", max=MAX_VERTICES)
-    body = bytearray(_POLYGON_HEAD.pack(MSG_ROUTE, _object_id(route_id), len(steps)))
-    for lat, lon in steps:
-        latitude, longitude = _checked_pair(lat, lon)
-        body += _POINT.pack(deg_to_i(latitude), deg_to_i(longitude))
-    if len(body) > DATA_PAYLOAD_LEN:
-        raise TacticalError("cheminement trop long pour un paquet LoRa", "route_payload")
-    return _with_author(_with_note(bytes(body), note), author)
-
-
 def decode_payload(payload: bytes | bytearray | None) -> dict | None:
-    """Retourne un objet, ou None si la trame est inexploitable."""
+    """Retourne un objet RECORD2, ou None si la trame est inexploitable.
+
+    Les anciens types (0x01/0x02/0x06/0x07) ne sont plus décodés : None.
+    """
     if not isinstance(payload, (bytes, bytearray)) or not payload:
         return None
     kind = payload[0]
     try:
-        if kind == MSG_WAYPOINT:
-            if len(payload) < _WAYPOINT.size:
-                return None
-            _msg, wp_id, lat_i, lon_i, icon = _WAYPOINT.unpack_from(payload)
-            latitude, longitude = i_to_deg(lat_i), i_to_deg(lon_i)
-            if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
-                return None
-            end, note = _read_note(payload, _WAYPOINT.size)
-            _full, author = _read_author(payload, end)
-            return {
-                "kind": "waypoint",
-                "object_id": int(wp_id),
-                "icon": int(icon),
-                "points": [[latitude, longitude]],
-                "note": note,
-                "author": author,
-            }
-        if kind == MSG_POLYGON:
-            if len(payload) < _POLYGON_HEAD.size:
-                return None
-            _msg, poly_id, count = _POLYGON_HEAD.unpack_from(payload)
-            count = int(count)
-            need = _POLYGON_HEAD.size + count * _POINT.size
-            if count < 3 or count > MAX_VERTICES or len(payload) < need:
-                return None
-            points = []
-            offset = _POLYGON_HEAD.size
-            for _index in range(count):
-                lat_i, lon_i = _POINT.unpack_from(payload, offset)
-                offset += _POINT.size
-                latitude, longitude = i_to_deg(lat_i), i_to_deg(lon_i)
-                if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
-                    return None
-                points.append([latitude, longitude])
-            end, note = _read_note(payload, need)
-            _full, author = _read_author(payload, end)
-            return {
-                "kind": "polygon",
-                "object_id": int(poly_id),
-                "icon": 0,
-                "points": points,
-                "note": note,
-                "author": author,
-            }
-        if kind == MSG_ROUTE:
-            if len(payload) < _POLYGON_HEAD.size:
-                return None
-            _msg, route_id, count = _POLYGON_HEAD.unpack_from(payload)
-            count = int(count)
-            need = _POLYGON_HEAD.size + count * _POINT.size
-            if count < 2 or count > MAX_VERTICES or len(payload) < need:
-                return None
-            points = []
-            offset = _POLYGON_HEAD.size
-            for _index in range(count):
-                lat_i, lon_i = _POINT.unpack_from(payload, offset)
-                offset += _POINT.size
-                latitude, longitude = i_to_deg(lat_i), i_to_deg(lon_i)
-                if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
-                    return None
-                points.append([latitude, longitude])
-            end, note = _read_note(payload, need)
-            _full, author = _read_author(payload, end)
-            return {
-                "kind": "route",
-                "object_id": int(route_id),
-                "icon": 0,
-                "points": points,
-                "note": note,
-                "author": author,
-            }
-        if kind == MSG_RECORD:
-            if len(payload) < _RECORD_HEAD.size:
+        if kind == MSG_RECORD2:
+            if len(payload) < _RECORD2_HEAD.size:
                 return None
             (
                 _msg,
                 code,
                 flags,
                 icon,
-                object_id,
+                raw_id3,
                 count,
                 raw_uuid,
                 created_at,
                 updated_at,
-            ) = _RECORD_HEAD.unpack_from(payload)
+            ) = _RECORD2_HEAD.unpack_from(payload)
             name = _CODE_KIND.get(int(code))
             count = int(count)
             deleted = bool(int(flags) & 1)
             minimum = 0 if deleted else 1 if name == "waypoint" else 3 if name == "polygon" else 2
-            need = _RECORD_HEAD.size + count * _POINT.size
+            need = _RECORD2_HEAD.size + count * _POINT.size
             if name is None or count > MAX_RECORD_POINTS or count < minimum or len(payload) < need:
                 return None
             points = []
-            offset = _RECORD_HEAD.size
+            offset = _RECORD2_HEAD.size
             for _index in range(count):
                 lat_i, lon_i = _POINT.unpack_from(payload, offset)
                 offset += _POINT.size
@@ -607,12 +541,12 @@ def decode_payload(payload: bytes | bytearray | None) -> dict | None:
             _full, author = _read_author(payload, end)
             return {
                 "kind": name,
-                "object_id": int(object_id),
+                "object_id": _id3_from_bytes(raw_id3),
                 "icon": int(icon),
                 "points": points,
                 "note": note,
                 "author": author,
-                "uuid": str(uuid.UUID(bytes=bytes(raw_uuid))),
+                "uuid": bytes(raw_uuid).hex(),
                 "created_at": int(created_at),
                 "updated_at": int(updated_at),
                 "deleted": deleted,
@@ -647,27 +581,19 @@ def encode_object(
     updated_at: int = 0,
     deleted: bool = False,
 ) -> bytes:
-    if uuid_value or deleted or created_at or updated_at:
-        return encode_record(
-            kind,
-            object_id,
-            icon,
-            points,
-            note,
-            author,
-            uuid_value,
-            created_at,
-            updated_at,
-            deleted,
-        )
-    if kind == "polygon":
-        return encode_polygon(object_id, points, note, author)
-    if kind == "route":
-        return encode_route(object_id, points, note, author)
-    if not points:
-        raise TacticalError("point sans coordonnée", "point_no_coord")
-    lat, lon = points[0]
-    return encode_waypoint(object_id, lat, lon, icon, note, author)
+    """Toujours un RECORD2 (v2) : les formats legacy ne sont plus émis."""
+    return encode_record(
+        kind,
+        object_id,
+        icon,
+        points,
+        note,
+        author,
+        uuid_value,
+        created_at,
+        updated_at,
+        deleted,
+    )
 
 
 def encode_stored(obj: dict) -> bytes:
@@ -687,26 +613,13 @@ def encode_stored(obj: dict) -> bytes:
 
 
 def canonical_bytes(payload: bytes | bytearray | None) -> bytes | None:
-    """Tranche exacte d'un point ou d'une zone, commentaire compris."""
+    """Tranche exacte d'un RECORD2, commentaire et auteur compris."""
     if not isinstance(payload, (bytes, bytearray)) or not payload:
         return None
-    kind = payload[0]
     end = 0
-    if kind == MSG_WAYPOINT and len(payload) >= _WAYPOINT.size:
-        end = _WAYPOINT.size
-    elif kind == MSG_POLYGON and len(payload) >= _POLYGON_HEAD.size:
-        count = int(payload[3])
-        need = _POLYGON_HEAD.size + count * _POINT.size
-        if 3 <= count <= MAX_VERTICES and len(payload) >= need:
-            end = need
-    elif kind == MSG_ROUTE and len(payload) >= _POLYGON_HEAD.size:
-        count = int(payload[3])
-        need = _POLYGON_HEAD.size + count * _POINT.size
-        if 2 <= count <= MAX_VERTICES and len(payload) >= need:
-            end = need
-    elif kind == MSG_RECORD and len(payload) >= _RECORD_HEAD.size:
-        count = int(payload[6])
-        need = _RECORD_HEAD.size + count * _POINT.size
+    if payload[0] == MSG_RECORD2 and len(payload) >= _RECORD2_HEAD.size:
+        count = int(payload[7])
+        need = _RECORD2_HEAD.size + count * _POINT.size
         if 0 <= count <= MAX_RECORD_POINTS and len(payload) >= need:
             end = need
     if not end:
@@ -717,14 +630,19 @@ def canonical_bytes(payload: bytes | bytearray | None) -> bytes | None:
 
 
 def encode_ack(kind: str, object_id, crc: int) -> bytes:
+    """ACK2 (type 0x0E) : kindCode + id3 + crc32 complet (9 octets)."""
     code = _KIND_CODE.get(kind)
     if code is None:
         raise TacticalError("type d'objet inconnu", "unknown_type")
-    return _ACK.pack(MSG_ACK, code, _object_id(object_id), int(crc) & 0xFFFFFFFF)
+    return _ACK2.pack(MSG_ACK2, code, _id3_bytes(object_id), int(crc) & 0xFFFFFFFF)
 
 
 def encode_inventory(items) -> list[bytes]:
-    """Une ou plusieurs trames. Une liste vide occupe quand même une trame."""
+    """Une ou plusieurs trames INVENTORY2. Une liste vide occupe quand même une trame.
+
+    Les items construits localement gardent le crc32 complet ; seul l'encodage
+    tronque à 24 bits (crc24), ce que porte le wire.
+    """
     rows = []
     for item in items or []:
         code = _KIND_CODE.get(item.get("kind") or "")
@@ -733,18 +651,18 @@ def encode_inventory(items) -> list[bytes]:
         rows.append(
             (
                 code,
-                _object_id(item.get("object_id")),
-                int(item.get("crc") or 0) & 0xFFFFFFFF,
+                _id3_bytes(item.get("object_id")),
+                crc24(int(item.get("crc") or 0)).to_bytes(3, "little"),
             )
         )
     if not rows:
-        return [_INVENTORY_HEAD.pack(MSG_INVENTORY, 0)]
+        return [_INVENTORY2_HEAD.pack(MSG_INVENTORY2, 0)]
     frames = []
     for start in range(0, len(rows), MAX_INVENTORY):
         chunk = rows[start : start + MAX_INVENTORY]
-        body = bytearray(_INVENTORY_HEAD.pack(MSG_INVENTORY, len(chunk)))
-        for code, object_id, crc in chunk:
-            body += _INVENTORY_ITEM.pack(code, object_id, crc)
+        body = bytearray(_INVENTORY2_HEAD.pack(MSG_INVENTORY2, len(chunk)))
+        for code, raw_id3, raw_crc24 in chunk:
+            body += _INVENTORY2_ITEM.pack(code, raw_id3, raw_crc24)
         frames.append(bytes(body))
     return frames
 
@@ -755,7 +673,11 @@ def encode_offer(sending: int, total: int) -> bytes:
 
 
 def fingerprints_crc(items) -> int:
-    """CRC32 canonique des empreintes (kind|id|crc) triées — même ordre PC/Android."""
+    """CRC32 canonique des empreintes (kind|id3|crc32) triées — même ordre PC/Android.
+
+    Lignes de 8 octets : kindCode(1) + id3(3 LE) + crc32 complet(4 LE),
+    triées par (code, id3 entier, crc).
+    """
     rows: list[tuple[int, int, int]] = []
     for item in items or []:
         code = _KIND_CODE.get(str(item.get("kind") or ""))
@@ -771,7 +693,7 @@ def fingerprints_crc(items) -> int:
     rows.sort()
     acc = 0
     for code, object_id, crc in rows:
-        acc = zlib.crc32(_INVENTORY_ITEM.pack(code, object_id, crc), acc)
+        acc = zlib.crc32(_FINGERPRINT_ROW.pack(code, _id3_bytes(object_id), crc), acc)
     return acc & 0xFFFFFFFF
 
 
@@ -799,7 +721,10 @@ def living_fingerprints(objects) -> list[dict]:
 
 
 def pack_fingerprint_blob(items) -> bytes:
-    """BLOB compact : u16 count + N × (kind_code, object_id, crc)."""
+    """BLOB compact (DB locale) : u16 count + N × 8 octets (kindCode, id3, crc32).
+
+    Lignes triées par (code, id3 entier, crc), comme fingerprints_crc.
+    """
     rows: list[tuple[int, int, int]] = []
     for item in items or []:
         code = _KIND_CODE.get(str(item.get("kind") or ""))
@@ -815,7 +740,7 @@ def pack_fingerprint_blob(items) -> bytes:
     rows.sort()
     body = bytearray(struct.pack("<H", len(rows)))
     for code, object_id, crc in rows:
-        body += _INVENTORY_ITEM.pack(code, object_id, crc)
+        body += _FINGERPRINT_ROW.pack(code, _id3_bytes(object_id), crc)
     return bytes(body)
 
 
@@ -825,21 +750,21 @@ def unpack_fingerprint_blob(blob: bytes) -> list[dict] | None:
     if len(raw) < 2:
         return None
     (count,) = struct.unpack_from("<H", raw, 0)
-    need = 2 + count * _INVENTORY_ITEM.size
+    need = 2 + count * _FINGERPRINT_ROW.size
     if count > 4096 or len(raw) < need:
         return None
     items: list[dict] = []
     offset = 2
     for _ in range(count):
-        code, object_id, crc = _INVENTORY_ITEM.unpack_from(raw, offset)
-        offset += _INVENTORY_ITEM.size
+        code, raw_id3, crc = _FINGERPRINT_ROW.unpack_from(raw, offset)
+        offset += _FINGERPRINT_ROW.size
         name = _CODE_KIND.get(int(code))
         if name is None:
             return None
         items.append(
             {
                 "kind": name,
-                "object_id": int(object_id),
+                "object_id": _id3_from_bytes(raw_id3),
                 "crc": int(crc) & 0xFFFFFFFF,
             }
         )
@@ -904,13 +829,13 @@ def truth_digest_from_objects(campaign_id: str, objects) -> dict:
 
 
 def encode_truth_digest(digest: dict) -> bytes:
-    """Trame 0x0B (~34 B) : probe d'alignement avant inventaire multi-trames."""
+    """Trame TRUTH2 0x0F (~34 B) : probe d'alignement avant inventaire multi-trames."""
     try:
         raw = uuid.UUID(str(digest.get("campaign_id") or "")).bytes
     except (TypeError, ValueError) as exc:
         raise TacticalError("id de campagne invalide", "campaign_id") from exc
-    return _TRUTH.pack(
-        MSG_TRUTH,
+    return _TRUTH2.pack(
+        MSG_TRUTH2,
         FLAG_TRUTH_TOMB,
         raw,
         max(0, min(int(digest.get("alive_count") or 0), 65535)),
@@ -955,45 +880,50 @@ def inventory_items(objects, hidden=None) -> list[dict]:
 
 
 def inspect_payload(payload: bytes | bytearray | None) -> dict | None:
-    """Objet, accusé ou inventaire. None si la trame est inexploitable."""
+    """Objet, accusé ou inventaire. None si la trame est inexploitable.
+
+    Seuls les types v2 sont décodés ; les anciens types 0x01/0x02/0x03/0x04/
+    0x06/0x07/0x0B retournent None.
+    """
     if not isinstance(payload, (bytes, bytearray)) or not payload:
         return None
     kind = payload[0]
     try:
-        if kind == MSG_ACK:
-            if len(payload) < _ACK.size:
+        if kind == MSG_ACK2:
+            if len(payload) < _ACK2.size:
                 return None
-            _msg, code, object_id, crc = _ACK.unpack_from(payload)
+            _msg, code, raw_id3, crc = _ACK2.unpack_from(payload)
             name = _CODE_KIND.get(int(code))
             if name is None:
                 return None
             return {
                 "frame": "ack",
                 "kind": name,
-                "object_id": int(object_id),
+                "object_id": _id3_from_bytes(raw_id3),
                 "crc": int(crc) & 0xFFFFFFFF,
             }
-        if kind == MSG_INVENTORY:
-            if len(payload) < _INVENTORY_HEAD.size:
+        if kind == MSG_INVENTORY2:
+            if len(payload) < _INVENTORY2_HEAD.size:
                 return None
-            _msg, count = _INVENTORY_HEAD.unpack_from(payload)
+            _msg, count = _INVENTORY2_HEAD.unpack_from(payload)
             count = int(count)
-            need = _INVENTORY_HEAD.size + count * _INVENTORY_ITEM.size
+            need = _INVENTORY2_HEAD.size + count * _INVENTORY2_ITEM.size
             if count > MAX_INVENTORY or len(payload) < need:
                 return None
             items = []
-            offset = _INVENTORY_HEAD.size
+            offset = _INVENTORY2_HEAD.size
             for _index in range(count):
-                code, object_id, crc = _INVENTORY_ITEM.unpack_from(payload, offset)
-                offset += _INVENTORY_ITEM.size
+                code, raw_id3, raw_crc24 = _INVENTORY2_ITEM.unpack_from(payload, offset)
+                offset += _INVENTORY2_ITEM.size
                 name = _CODE_KIND.get(int(code))
                 if name is None:
                     return None
                 items.append(
                     {
                         "kind": name,
-                        "object_id": int(object_id),
-                        "crc": int(crc) & 0xFFFFFFFF,
+                        "object_id": _id3_from_bytes(raw_id3),
+                        # crc24 tronqué tel que porté par le wire
+                        "crc": _id3_from_bytes(raw_crc24),
                     }
                 )
             return {"frame": "inventory", "items": items}
@@ -1020,8 +950,8 @@ def inspect_payload(payload: bytes | bytearray | None) -> dict | None:
             }
         if kind == MSG_NODE_STATUS:
             return decode_node_status(payload)
-        if kind == MSG_TRUTH:
-            if len(payload) < _TRUTH.size:
+        if kind == MSG_TRUTH2:
+            if len(payload) < _TRUTH2.size:
                 return None
             (
                 _msg,
@@ -1032,7 +962,7 @@ def inspect_payload(payload: bytes | bytearray | None) -> dict | None:
                 max_upd,
                 set_crc,
                 tomb_crc,
-            ) = _TRUTH.unpack_from(payload)
+            ) = _TRUTH2.unpack_from(payload)
             if not (int(flags) & FLAG_TRUTH_TOMB):
                 return None
             campaign_id = str(uuid.UUID(bytes=bytes(raw)))
@@ -1299,7 +1229,12 @@ class TacticalSync:
         self._inventory_at = self._moment(None) + 30.0
 
     def has_outbound(self) -> bool:
-        return bool(self._pending or self._heal or self._catch)
+        """Travail d'envoi réel : pending non acquittés + files heal/catch.
+
+        Les objets acquittés restent dans _pending pour le statut UI « Envoyé » ;
+        ils ne doivent plus bloquer les poussées automatiques (bug : push jamais tiré).
+        """
+        return any(not item.get("acked") for item in self._pending.values()) or bool(self._heal or self._catch)
 
     def has_catchup_in_flight(self) -> bool:
         """Heal / catch-up encore en file (ignore les seuls pending ACK).
@@ -1307,6 +1242,19 @@ class TacticalSync:
         Sert à ne pas réécrire ``_catch`` sur un sync_req pendant un transfert.
         """
         return bool(self._heal or self._catch)
+
+    def set_channel(self, channel: int) -> None:
+        """Aligne tous les renvois en file sur le canal actif.
+
+        Après un changement de canal, plus aucun renvoi ne part sur l'ancien
+        canal : paquets invisibles pour les pairs restés sur le nouveau,
+        acquittements jamais reçus, file jamais vide (blocage des sync_req).
+        """
+        self._channel = int(channel)
+        for item in self._pending.values():
+            item["channel"] = int(channel)
+        self._heal = [(payload, int(channel), key) for payload, _ch, key in self._heal]
+        self._catch = [(payload, int(channel), key) for payload, _ch, key in self._catch]
 
     def take_offer(self) -> bytes | None:
         offer = self._last_offer
@@ -1459,7 +1407,8 @@ class TacticalSync:
             authored += 1
             crc = payload_crc(payload)
             key = (kind, int(obj.get("object_id")))
-            if remote.get(key) == crc:
+            # L'inventaire distant porte un crc24 ; le crc local est un crc32 complet.
+            if remote.get(key) == crc24(crc):
                 pending = self._pending.get(key)
                 if pending is None or pending["crc"] != crc:
                     self._pending[key] = {
@@ -1710,7 +1659,8 @@ def authored_inventory_match(remote_items, local_objects) -> tuple[str, int, int
         authored += 1
         kind = obj.get("kind") or ""
         key = (kind, int(obj.get("object_id") or 0))
-        if remote.get(key) == payload_crc(payload):
+        # Inventaire distant = crc24 ; crc local = crc32 complet.
+        if remote.get(key) == crc24(payload_crc(payload)):
             matched_keys.add(key)
     matched = len(matched_keys)
     if authored == 0:
@@ -1743,7 +1693,7 @@ class PeerSyncBook:
         self._inventory_announced: dict[str, set[tuple[str, int]]] = {}
         self._offer_total: dict[str, int] = {}
         self._offer_sending: dict[str, int] = {}
-        # Digest 0x0B : aligned / diverged / unknown par nœud.
+        # Digest 0x0F : aligned / diverged / unknown par nœud.
         self._truth: dict[str, str] = {}
 
     def clear(self) -> None:
@@ -2060,7 +2010,7 @@ class PeerSyncBook:
         return status
 
     def note_ack(self, node_id: str, kind: str, object_id, local_objects) -> str:
-        """Un ACK `0x03` de ce nœud confirme un objet émis."""
+        """Un ACK `0x0E` de ce nœud confirme un objet émis."""
         nid = str(node_id or "")
         if not nid or not kind:
             return SYNC_UNKNOWN
@@ -2228,18 +2178,6 @@ class PeerSyncBook:
         self._status[node_id] = status
         self._matched[node_id] = int(matched)
         self._total[node_id] = int(total)
-
-
-def send_waypoint(interface, wp_id, lat, lon, icon, channel: int = 0, on_response=None) -> Any:
-    """Diffuse un point sur le port privé."""
-    payload = encode_waypoint(wp_id, lat, lon, icon)
-    return _send(interface, payload, channel, on_response)
-
-
-def send_polygon(interface, poly_id, points, channel: int = 0, on_response=None) -> Any:
-    """Diffuse une zone sur le port privé."""
-    payload = encode_polygon(poly_id, points)
-    return _send(interface, payload, channel, on_response)
 
 
 def send_payload(

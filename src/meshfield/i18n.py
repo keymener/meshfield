@@ -35,7 +35,7 @@ SYNC_COMPLETE = "complete"
 SYNC_PARTIAL = "partial"
 SYNC_UNKNOWN = "unknown"
 SYNC_IN_PROGRESS = "in_progress"
-# Digest campagne (0x0B) — codes UI partagés Android ↔ Python.
+# Digest campagne (0x0F) — codes UI partagés Android ↔ Python.
 TRUTH_ALIGNED = "aligned"
 TRUTH_DIVERGED = "diverged"
 TRUTH_UNKNOWN = "unknown"

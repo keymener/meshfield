@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.meshfield.app
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,6 +79,7 @@ fun TopStatusChip(
     shortName: String,
     nodeId: String,
     connected: Boolean,
+    connecting: Boolean = false,
     batteryText: String,
     channelText: String,
     campaignText: String,
@@ -96,6 +103,7 @@ fun TopStatusChip(
         CompactStatusChip(
             shortName = shortName,
             connected = connected,
+            connecting = connecting,
             nodeId = nodeId,
             hardwareText = hardwareText,
             batteryText = batteryText,
@@ -139,14 +147,7 @@ fun TopStatusChip(
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
-            StatusDot(connected)
-            Text(
-                stringResource(if (connected) R.string.nav_on else R.string.nav_off),
-                color = if (connected) HudGreen else HudAmber,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-            )
+            ConnectionBadge(connected = connected, connecting = connecting)
         }
         NodeIdHardwareBadge(
             nodeId = nodeId,
@@ -217,6 +218,7 @@ fun TopStatusChip(
 private fun MeshAlignPill(text: String, compact: Boolean) {
     val ok = text.startsWith("●")
     val waiting = text.startsWith("◐") || text.contains("?")
+    val syncing = text.startsWith("◐")
     val fg = when {
         ok -> HudGreen
         waiting -> HudAmber
@@ -232,16 +234,20 @@ private fun MeshAlignPill(text: String, compact: Boolean) {
         waiting -> Color(0x338A7020)
         else -> Color(0x333A4A40)
     }
-    ChipPill(
-        kind = ChipIcon.Mesh,
-        text = text,
-        fg = fg,
-        edge = edge,
-        bg = bg,
-        compact = compact,
-        shrink = true,
-        wrap = false,
-    )
+    // Sync in progress (◐): the whole pill pulses; aligned (●) stays steady green.
+    val pillAlpha = pulseAlpha(syncing, minAlpha = 0.55f, periodMs = 1100)
+    Box(Modifier.graphicsLayer { alpha = pillAlpha }) {
+        ChipPill(
+            kind = ChipIcon.Mesh,
+            text = text,
+            fg = fg,
+            edge = edge,
+            bg = bg,
+            compact = compact,
+            shrink = true,
+            wrap = false,
+        )
+    }
 }
 
 @Composable
@@ -275,6 +281,7 @@ private fun NodeIdHardwareBadge(
 private fun CompactStatusChip(
     shortName: String,
     connected: Boolean,
+    connecting: Boolean = false,
     nodeId: String,
     hardwareText: String,
     batteryText: String,
@@ -312,14 +319,7 @@ private fun CompactStatusChip(
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
         )
-        StatusDot(connected)
-        Text(
-            stringResource(if (connected) R.string.nav_on else R.string.nav_off),
-            color = if (connected) HudGreen else HudAmber,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-        )
+        ConnectionBadge(connected = connected, connecting = connecting)
         NodeIdHardwareBadge(
             nodeId = nodeId,
             hardware = hardwareText,
@@ -541,14 +541,66 @@ private fun GpsSatelliteGlyph(tint: Color, sizeDp: androidx.compose.ui.unit.Dp) 
     }
 }
 
+/**
+ * Pulsing alpha (1f ↔ [minAlpha], reverse repeat) while [active]; steady 1f otherwise.
+ * Used for "work in progress" indicators of the top status band.
+ */
 @Composable
-private fun StatusDot(connected: Boolean) {
-    Box(
-        Modifier
-            .size(6.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (connected) HudGreen else HudAmber),
+internal fun pulseAlpha(active: Boolean, minAlpha: Float = 0.35f, periodMs: Int = 900): Float {
+    if (!active) return 1f
+    val transition = rememberInfiniteTransition(label = "hudPulse")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = minAlpha,
+        animationSpec = infiniteRepeatable(
+            animation = tween(periodMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "hudPulseAlpha",
     )
+    return alpha
+}
+
+/**
+ * Link badge of the top band: steady green ON when the BLE link is live, steady
+ * amber OFF when down, pulsing amber ellipsis while a connection is in progress
+ * (scanning or connecting). TalkBack gets an explicit description while connecting.
+ */
+@Composable
+private fun ConnectionBadge(connected: Boolean, connecting: Boolean) {
+    val pulse = pulseAlpha(connecting)
+    val connectingDesc = stringResource(R.string.a11y_link_connecting)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = if (connecting) {
+            Modifier.semantics { contentDescription = connectingDesc }
+        } else {
+            Modifier
+        },
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .graphicsLayer { alpha = pulse }
+                .clip(RoundedCornerShape(50))
+                .background(if (connected) HudGreen else HudAmber),
+        )
+        Text(
+            stringResource(
+                when {
+                    connecting -> R.string.hud_link_connecting
+                    connected -> R.string.nav_on
+                    else -> R.string.nav_off
+                },
+            ),
+            color = if (connected) HudGreen else HudAmber,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            modifier = Modifier.graphicsLayer { alpha = pulse },
+        )
+    }
 }
 
 private enum class ChipIcon { Battery, Channel, Campaign, Cache, Mesh }

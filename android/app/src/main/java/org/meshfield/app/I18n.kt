@@ -103,10 +103,10 @@ object I18n {
         return when (key) {
             "icon_range" -> t(R.string.error_icon_range)
             "zone_min_vertices" -> t(R.string.hint_zone_min_vertices)
-            "zone_too_large" -> t(R.string.error_zone_too_large, TacticalCodec.MAX_VERTICES)
+            "zone_too_large" -> t(R.string.error_zone_too_large, TacticalCodec.MAX_RECORD_POINTS)
             "zone_payload" -> t(R.string.error_zone_payload)
             "route_min_steps" -> t(R.string.hint_route_min_steps)
-            "route_too_long" -> t(R.string.error_route_too_long, TacticalCodec.MAX_VERTICES)
+            "route_too_long" -> t(R.string.error_route_too_long, TacticalCodec.MAX_RECORD_POINTS)
             "route_payload" -> t(R.string.error_route_payload)
             "campaign_id" -> t(R.string.error_campaign_id)
             "telemetry_empty" -> t(R.string.error_telemetry_empty)

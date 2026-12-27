@@ -18,12 +18,12 @@ from meshfield.applog import (
 )
 from meshfield.i18n import t
 from meshfield.tactical import (
-    MSG_ACK,
+    MSG_ACK2,
     MSG_NODE_STATUS,
     TACTICAL_PORT_NUM,
-    encode_polygon,
-    encode_waypoint,
+    encode_object,
     inspect_payload,
+    new_uuid,
     send_payload,
 )
 
@@ -1173,16 +1173,20 @@ class RadioWorker(QObject):
             raw = info.get("payload")
             if raw is not None:
                 payload = bytes(raw)
-            elif info.get("kind") == "polygon":
-                payload = encode_polygon(info.get("object_id"), info.get("points") or [])
             else:
-                points = info.get("points") or [[0, 0]]
-                lat, lon = points[0]
-                payload = encode_waypoint(
+                # Repli (jamais emprunté par l'UI, qui fournit toujours un payload) :
+                # tout objet part désormais en RECORD2.
+                payload = encode_object(
+                    str(info.get("kind") or "waypoint"),
                     info.get("object_id"),
-                    lat,
-                    lon,
                     info.get("icon") or 0,
+                    info.get("points") or [[0, 0]],
+                    str(info.get("note") or ""),
+                    str(info.get("author") or ""),
+                    str(info.get("uuid") or "") or new_uuid(),
+                    int(info.get("created_at") or 0),
+                    int(info.get("updated_at") or 0),
+                    bool(info.get("deleted")),
                 )
             seen = None
             try:
@@ -1200,7 +1204,7 @@ class RadioWorker(QObject):
                     and seen.get("frame") in ("node_status", "ack")
                 )
                 or (payload[:1] == bytes((MSG_NODE_STATUS,)))
-                or (payload[:1] == bytes((MSG_ACK,)))
+                or (payload[:1] == bytes((MSG_ACK2,)))
             )
             self._relax_tx_queue(interface)
             sent = send_payload(
